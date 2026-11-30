@@ -3104,7 +3104,7 @@ def test_project_creation_links_tasks_and_workflows_with_summary_counts(tmp_path
     assert created.status_code == 201
     project = created.json()
     assert project["status"] == "active"
-    assert project["counts"] == {"tasks": {}, "workflows": {}, "conversations": {}}
+    assert project["counts"] == {"tasks": {}, "workflows": {}, "conversations": {}, "approvals": {"pending": 0}}
 
     standalone = client.post("/tasks", json={
         "title": "Project task",

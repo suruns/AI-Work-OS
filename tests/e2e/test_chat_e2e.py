@@ -100,6 +100,7 @@ def test_project_management_create_archive_restore_and_scoped_chat(dashboard):
     project_button.wait_for(timeout=10_000)
     project_id = page.evaluate("selected")
     assert project_id
+    page.get_by_role("heading", name="项目管理验收项目").wait_for(timeout=10_000)
     assert page.get_by_role("heading", name="项目管理验收项目").count() == 1
 
     page.get_by_role("button", name="Master Agent 目标").click()
@@ -147,6 +148,7 @@ def test_project_management_selection_survives_refresh_and_auto_refreshes(dashbo
 
     page.goto(base_url + "/project-management", wait_until="domcontentloaded")
     page.locator(".project").filter(has_text="项目 B").click()
+    page.locator("#detail h2").filter(has_text="项目 B").wait_for(timeout=10_000)
     assert page.locator("#detail h2").inner_text() == "项目 B"
     assert page.evaluate("new URL(location.href).searchParams.get('project_id')") == second["id"]
 

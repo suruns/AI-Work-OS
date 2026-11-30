@@ -133,10 +133,11 @@ def test_project_management_selection_survives_refresh_and_auto_refreshes(dashbo
     workspace: Path = dashboard["workspace"]
     base_url = dashboard["base_url"]
 
-    page.request.post(
+    first_response = page.request.post(
         base_url + "/projects",
         data={"name": "项目 A", "slug": "refresh-project-a", "workspace_path": str(workspace)},
-    ).raise_for_status()
+    )
+    assert first_response.status == 201
     second_response = page.request.post(
         base_url + "/projects",
         data={"name": "项目 B", "slug": "refresh-project-b", "workspace_path": str(workspace)},

@@ -296,18 +296,18 @@ def _project_counts(db, project_id: str) -> dict:
             Conversation.project_id == project_id
         ).group_by(Conversation.status)
     ).all()
-    approval_rows = db.execute(
-        select(ExecutionApproval.status, func.count()).where(
+    pending_approvals = db.scalar(
+        select(func.count()).select_from(ExecutionApproval).where(
             ExecutionApproval.project_id == project_id,
             ExecutionApproval.status == "pending",
             ExecutionApproval.expires_at > utcnow(),
-        ).group_by(ExecutionApproval.status)
-    ).all()
+        )
+    ) or 0
     return {
         "tasks": {status: count for status, count in task_rows},
         "workflows": {status: count for status, count in workflow_rows},
         "conversations": {status: count for status, count in conversation_rows},
-        "approvals": {status: count for status, count in approval_rows},
+        "approvals": {"pending": pending_approvals},
     }
 
 

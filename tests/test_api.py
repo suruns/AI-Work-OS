@@ -14,7 +14,7 @@ from ai_work_os.api import app
 from ai_work_os import api as api_module
 from ai_work_os import worker
 from ai_work_os.db import SessionLocal
-from ai_work_os.models import AgentTurnEvent, Conversation, MasterRun, Project, Task, TaskEvent, Workflow, utcnow
+from ai_work_os.models import AgentTurnEvent, Conversation, ExecutionApproval, MasterRun, Project, Task, TaskEvent, Workflow, utcnow
 
 client = TestClient(app)
 
@@ -3104,7 +3104,7 @@ def test_project_creation_links_tasks_and_workflows_with_summary_counts(tmp_path
     assert created.status_code == 201
     project = created.json()
     assert project["status"] == "active"
-    assert project["counts"] == {"tasks": {}, "workflows": {}, "conversations": {}}
+    assert project["counts"] == {"tasks": {}, "workflows": {}, "conversations": {}, "approvals": {"pending": 0}}
 
     standalone = client.post("/tasks", json={
         "title": "Project task",
@@ -3131,10 +3131,25 @@ def test_project_creation_links_tasks_and_workflows_with_summary_counts(tmp_path
     assert client.get(f"/projects/{project['id']}/tasks").status_code == 200
     assert client.get(f"/projects/{project['id']}/workflows").json()[0]["id"] == workflow.json()["id"]
 
+    project_tasks = client.get(f"/projects/{project['id']}/tasks").json()
+    with SessionLocal() as db:
+        db.add(ExecutionApproval(
+            task_id=project_tasks[0]["id"], project_id=project["id"],
+            workspace_path=str(nested), scope_hash="a" * 64,
+            status="pending", expires_at=utcnow() + timedelta(hours=1),
+        ))
+        db.add(ExecutionApproval(
+            task_id=project_tasks[1]["id"], project_id=project["id"],
+            workspace_path=str(workspace), scope_hash="b" * 64,
+            status="pending", expires_at=utcnow() - timedelta(hours=1),
+        ))
+        db.commit()
+
     summary = client.get(f"/projects/{project['id']}").json()
     assert summary["counts"]["tasks"] == {"queued": 2}
     assert summary["counts"]["workflows"] == {"queued": 1}
     assert summary["counts"]["conversations"] == {}
+    assert summary["counts"]["approvals"] == {"pending": 1}
     filtered = client.get("/tasks", params={"project_id": project["id"]}).json()
     assert len(filtered) == 2
     assert all(task["project_id"] == project["id"] for task in filtered)

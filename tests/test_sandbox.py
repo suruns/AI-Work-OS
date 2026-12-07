@@ -210,18 +210,18 @@ def test_runtime_mounts_follow_launcher_sibling_symlinks(tmp_path, monkeypatch):
     package = tmp_path / "node-modules" / "@anthropic-ai" / "claude-code"
     node_dir.mkdir(); package.mkdir(parents=True)
     node = node_dir / "node"
-    node.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+    node.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     node.chmod(0o755)
     target = package / "claude.exe"
-    target.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+    target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     target.chmod(0o755)
     real = node_dir / "claude.real"
     real.symlink_to(target)
     launcher = node_dir / "claude"
-    launcher.write_text(f'#!/bin/sh\\nexec "{real}" "$@"\\n', encoding="utf-8")
+    launcher.write_text(f'#!/bin/sh\nexec "{real}" "$@"\n', encoding="utf-8")
     launcher.chmod(0o755)
     bwrap = fake_bin / "bwrap"
-    bwrap.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+    bwrap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     bwrap.chmod(0o755)
     monkeypatch.setenv("AI_WORK_OS_SANDBOX_MODE", "bubblewrap")
     monkeypatch.setenv("AI_WORK_OS_BWRAP_BIN", str(bwrap))

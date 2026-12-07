@@ -201,6 +201,40 @@ def test_runtime_mounts_below_tmp_survive_tmpfs_creation(tmp_path, monkeypatch):
     assert str(claude.resolve().parent) in result.command
 
 
+def test_runtime_mounts_follow_launcher_sibling_symlinks(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    task_dir = tmp_path / "task"
+    fake_bin = tmp_path / "bin"
+    workspace.mkdir(); task_dir.mkdir(); fake_bin.mkdir()
+    node_dir = tmp_path / "node-bin"
+    package = tmp_path / "node-modules" / "@anthropic-ai" / "claude-code"
+    node_dir.mkdir(); package.mkdir(parents=True)
+    node = node_dir / "node"
+    node.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+    node.chmod(0o755)
+    target = package / "claude.exe"
+    target.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+    target.chmod(0o755)
+    real = node_dir / "claude.real"
+    real.symlink_to(target)
+    launcher = node_dir / "claude"
+    launcher.write_text(f'#!/bin/sh\\nexec "{real}" "$@"\\n', encoding="utf-8")
+    launcher.chmod(0o755)
+    bwrap = fake_bin / "bwrap"
+    bwrap.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+    bwrap.chmod(0o755)
+    monkeypatch.setenv("AI_WORK_OS_SANDBOX_MODE", "bubblewrap")
+    monkeypatch.setenv("AI_WORK_OS_BWRAP_BIN", str(bwrap))
+    result = build_sandbox_invocation(
+        [str(launcher), "-p", "probe"], workspace, task_dir, "plan",
+        {"PATH": f"{node_dir}:{fake_bin}"}, execution_kind="task",
+    )
+    ro_binds = [result.command[i:i + 3] for i in range(len(result.command) - 2)
+                if result.command[i] == "--ro-bind"]
+    assert ["--ro-bind", str(target), str(target)] in ro_binds
+    assert str(target) in result.metadata["runtime_mounts"]
+
+
 def test_bubblewrap_rejects_unknown_permission_mode(tmp_path, monkeypatch):
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()

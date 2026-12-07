@@ -170,6 +170,32 @@ def _runtime_mounts(
             mounts.append(["--ro-bind", str(package_dir), str(package_dir)])
             dirs.add(str(package_dir))
             visible.append(str(package_dir))
+            # Launchers are sometimes wrapper scripts that exec a sibling
+            # symlink (for example claude -> claude.real -> ../lib/...).
+            # Resolving the launcher itself cannot follow that indirection,
+            # so bind the sibling symlink targets as well or they dangle
+            # inside the sandbox and execution fails with exit 127.
+            try:
+                entries = sorted(package_dir.iterdir())
+            except OSError:
+                entries = []
+            for entry in entries:
+                if not entry.is_symlink():
+                    continue
+                try:
+                    target = entry.resolve(strict=True)
+                except OSError:
+                    continue
+                if _inside(target, package_dir) or any(
+                    _inside(target, Path(root)) for root in SYSTEM_ROOTS
+                ):
+                    continue
+                mount = ["--ro-bind", str(target), str(target)]
+                if mount in mounts:
+                    continue
+                mounts.append(mount)
+                dirs.add(str(target.parent))
+                visible.append(str(target))
         else:
             configured = [
                 Path(item).expanduser().resolve(strict=True)

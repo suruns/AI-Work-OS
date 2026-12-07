@@ -100,6 +100,7 @@ def test_project_management_create_archive_restore_and_scoped_chat(dashboard):
     project_button.wait_for(timeout=10_000)
     project_id = page.evaluate("selected")
     assert project_id
+    page.get_by_role("heading", name="项目管理验收项目").wait_for(timeout=10_000)
     assert page.get_by_role("heading", name="项目管理验收项目").count() == 1
 
     page.get_by_role("button", name="Master Agent 目标").click()
@@ -125,3 +126,60 @@ def test_project_management_create_archive_restore_and_scoped_chat(dashboard):
     ).json()
     assert conversation["project_id"] == project_id
     assert page.locator("#project-context").input_value() == project_id
+
+
+
+def test_project_management_selection_survives_refresh_and_auto_refreshes(dashboard):
+    page: Page = dashboard["page"]
+    workspace: Path = dashboard["workspace"]
+    base_url = dashboard["base_url"]
+
+    first_response = page.request.post(
+        base_url + "/projects",
+        data={"name": "项目 A", "slug": "refresh-project-a", "workspace_path": str(workspace)},
+    )
+    assert first_response.status == 201
+    second_response = page.request.post(
+        base_url + "/projects",
+        data={"name": "项目 B", "slug": "refresh-project-b", "workspace_path": str(workspace)},
+    )
+    assert second_response.status == 201
+    second = second_response.json()
+
+    page.goto(base_url + "/project-management", wait_until="domcontentloaded")
+    page.locator(".project").filter(has_text="项目 B").click()
+    page.locator("#detail h2").filter(has_text="项目 B").wait_for(timeout=10_000)
+    assert page.locator("#detail h2").inner_text() == "项目 B"
+    assert page.evaluate("new URL(location.href).searchParams.get('project_id')") == second["id"]
+
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#detail h2").filter(has_text="项目 B").wait_for(timeout=10_000)
+    assert page.evaluate("new URL(location.href).searchParams.get('project_id')") == second["id"]
+    assert page.locator(".project.active").get_attribute("data-id") == second["id"]
+
+    task_response = page.request.post(
+        base_url + "/tasks",
+        data={
+            "project_id": second["id"],
+            "title": "自动刷新探针",
+            "prompt": "只用于验证项目页自动刷新。",
+            "workspace_path": str(workspace),
+            "permission_mode": "plan",
+        },
+    )
+    assert task_response.status == 201
+    page.wait_for_function(
+        """() => {
+          const total = document.querySelectorAll('.stat')[0]?.querySelector('.n')?.textContent;
+          return total === '1';
+        }""",
+        timeout=8_000,
+    )
+
+    archive_response = page.request.patch(
+        base_url + "/projects/" + second["id"],
+        data={"status": "archived"},
+    )
+    assert archive_response.status == 200
+    page.locator(".project").filter(has_text="项目 B").get_by_text("已归档").wait_for(timeout=8_000)
+    assert page.locator("#detail").get_by_text("已归档").count() >= 1

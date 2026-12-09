@@ -170,6 +170,37 @@ def _runtime_mounts(
             mounts.append(["--ro-bind", str(package_dir), str(package_dir)])
             dirs.add(str(package_dir))
             visible.append(str(package_dir))
+            # Only follow launcher symlinks into this Node prefix's
+            # installed Claude Code package. Arbitrary sibling symlinks may
+            # point at user credentials or other host data, and read-only
+            # mounts would still expose those files to the sandbox.
+            claude_package_root = (
+                package_dir.parent / "lib" / "node_modules"
+                / "@anthropic-ai" / "claude-code"
+            ).resolve()
+            try:
+                entries = sorted(package_dir.iterdir())
+            except OSError:
+                entries = []
+            for entry in entries:
+                if not entry.is_symlink():
+                    continue
+                try:
+                    target = entry.resolve(strict=True)
+                except OSError:
+                    continue
+                if (
+                    not target.is_file()
+                    or not _inside(target, claude_package_root)
+                    or any(_inside(target, Path(root)) for root in SYSTEM_ROOTS)
+                ):
+                    continue
+                mount = ["--ro-bind", str(target), str(target)]
+                if mount in mounts:
+                    continue
+                mounts.append(mount)
+                dirs.add(str(target.parent))
+                visible.append(str(target))
         else:
             configured = [
                 Path(item).expanduser().resolve(strict=True)

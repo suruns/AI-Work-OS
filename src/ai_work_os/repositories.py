@@ -78,7 +78,7 @@ class RepositoryCreate(BaseModel):
     @field_validator("name", "path")
     @classmethod
     def reject_nul(cls, value: str) -> str:
-        if "\\x00" in value:
+        if chr(0) in value:
             raise ValueError("字段不能包含 NUL 字符")
         return value
 

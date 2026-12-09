@@ -206,9 +206,9 @@ def test_runtime_mounts_follow_launcher_sibling_symlinks(tmp_path, monkeypatch):
     task_dir = tmp_path / "task"
     fake_bin = tmp_path / "bin"
     workspace.mkdir(); task_dir.mkdir(); fake_bin.mkdir()
-    node_dir = tmp_path / "node-bin"
-    package = tmp_path / "node-modules" / "@anthropic-ai" / "claude-code"
-    node_dir.mkdir(); package.mkdir(parents=True)
+    node_dir = tmp_path / "node-prefix" / "bin"
+    package = tmp_path / "node-prefix" / "lib" / "node_modules" / "@anthropic-ai" / "claude-code"
+    node_dir.mkdir(parents=True); package.mkdir(parents=True)
     node = node_dir / "node"
     node.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     node.chmod(0o755)
@@ -217,6 +217,10 @@ def test_runtime_mounts_follow_launcher_sibling_symlinks(tmp_path, monkeypatch):
     target.chmod(0o755)
     real = node_dir / "claude.real"
     real.symlink_to(target)
+    secret = tmp_path / "private" / "credentials.json"
+    secret.parent.mkdir()
+    secret.write_text("do-not-mount", encoding="utf-8")
+    (node_dir / "unrelated-data").symlink_to(secret)
     launcher = node_dir / "claude"
     launcher.write_text(f'#!/bin/sh\nexec "{real}" "$@"\n', encoding="utf-8")
     launcher.chmod(0o755)
@@ -233,6 +237,8 @@ def test_runtime_mounts_follow_launcher_sibling_symlinks(tmp_path, monkeypatch):
                 if result.command[i] == "--ro-bind"]
     assert ["--ro-bind", str(target), str(target)] in ro_binds
     assert str(target) in result.metadata["runtime_mounts"]
+    assert ["--ro-bind", str(secret), str(secret)] not in ro_binds
+    assert str(secret) not in result.metadata["runtime_mounts"]
 
 
 def test_bubblewrap_rejects_unknown_permission_mode(tmp_path, monkeypatch):

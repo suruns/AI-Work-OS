@@ -117,6 +117,16 @@ def test_register_repository_rejects_symlink_entry(tmp_path):
     assert "符号链接" in response.json()["detail"]
 
 
+def test_register_repository_rejects_parent_traversal_even_with_symlink(tmp_path):
+    repo_path = make_git_repo(tmp_path / "repo")
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    supplied = link / ".." / "repo"
+    response = client.post("/repositories", json={"name": "traversal", "path": str(supplied)})
+    assert response.status_code == 422
+    assert "上级目录跳转" in response.json()["detail"]
+
+
 def test_register_repository_rejects_repository_subdirectory(tmp_path):
     repo_path = make_git_repo(tmp_path / "repo")
     nested = repo_path / "nested"

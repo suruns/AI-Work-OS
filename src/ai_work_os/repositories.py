@@ -24,10 +24,10 @@ router = APIRouter(tags=["repositories"])
 class Repository(Base):
     __tablename__ = "repositories"
     __table_args__ = (
-        UniqueConstraint("canonical_path", name="uq_repositories_canonical_path"),
+        UniqueConstraint("execution_host_id", "canonical_path", name="uq_repositories_host_path"),
         UniqueConstraint(
-            "git_common_dir", "common_dev", "common_ino",
-            name="uq_repositories_git_identity",
+            "execution_host_id", "git_common_dir", "common_dev", "common_ino",
+            name="uq_repositories_host_git_identity",
         ),
     )
 
@@ -251,7 +251,8 @@ def create_repository(body: RepositoryCreate) -> dict:
         existing = db.scalar(select(Repository).where(
             (Repository.canonical_path == inspected["canonical_path"])
             | (
-                (Repository.git_common_dir == inspected["git_common_dir"])
+                (Repository.execution_host_id == inspected["execution_host_id"])
+                & (Repository.git_common_dir == inspected["git_common_dir"])
                 & (Repository.common_dev == inspected["common_dev"])
                 & (Repository.common_ino == inspected["common_ino"])
             )

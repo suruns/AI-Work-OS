@@ -170,6 +170,8 @@ def inspect_repository(raw_path: str) -> dict:
         raise HTTPException(status_code=422, detail="仓库路径格式无效。") from exc
     if not supplied.is_absolute():
         raise HTTPException(status_code=422, detail="仓库路径必须是服务器上的绝对路径。")
+    if ".." in supplied.parts:
+        raise HTTPException(status_code=422, detail="仓库路径不能包含上级目录跳转。")
     lexical = Path(os.path.abspath(str(supplied)))
     _reject_symlink_components(lexical)
     try:

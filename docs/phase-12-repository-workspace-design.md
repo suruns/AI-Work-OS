@@ -186,3 +186,74 @@ Git 探测统一使用安全封装：固定可执行文件、参数数组、超�
 3. worktree 默认 opt-in；通过并行任务真实验收后才扩大启用范围。
 4. 合并与清理是高风险操作，必须与普通任务成功状态分离，采用显式审批和独立审计。
 5. 每个 Slice 独立分支/PR/CI/本机验收；任何失败均停止，不绕过门禁。
+
+
+## 8. Orca 源码研究后的设计修订（2026-12）
+
+本节将 Orca（Stably AI）源码研究转化为 AI Work OS 的设计约束。研究范围为公开源码与官方文档静态阅读，不代表对 Orca 的部署、运行或安全审计。
+
+### 8.1 Repository 身份不是路径
+
+路径仅是定位信息，不是永久身份。Repository 记录应同时保存：
+- 稳定的 AI Work OS repository UUID；
+- Worker execution host 标识；
+- canonical root path（当前定位）；
+- Git common directory 的规范化路径及文件系统身份（device/inode）；
+- 最近一次只读探测得到的 HEAD、当前分支、默认分支推断来源和验证时间。
+
+同一 common Git directory 下的 linked worktree 必须识别为同一 Repository；路径移动、删除后重建或 inode 变化时，不得静默沿用旧身份。探测结果发生身份变化时标记 unavailable/identity_changed，要求显式重新验证。
+
+### 8.2 资源生命周期必须有所有权与操作记录
+
+借鉴 Orca Worktree Preparation Pool、排他锁和清理前身份复核：
+- 后续 worktree 创建引入 operation_id、owner_task_id、repository_id、目标路径和状态；
+- 锁需记录 owner 与 reason，避免不同任务误删/覆盖；
+- 取消请求不等于底层 Git 操作已停止；只有确认进程结束和资源状态后才允许释放锁；
+- 清理前重新核验 Git common dir、worktree path、设备号/inode 和任务所有权；
+- 身份不明、锁归属不明或清理结果不明时 fail closed，保留资源供人工检查；
+- 后台准备/预热可以作为后续性能优化，不纳入 12.1。
+
+### 8.3 Task、Dispatch、Worker 和 Run 的职责分离
+
+沿用 Orca Orchestration 的概念边界，但映射到现有 AI Work OS：
+- MasterRun：用户目标及持久化编排上下文；
+- Task：DAG 中可验证的工作项；
+- Dispatch：一次 Worker/Agent 执行尝试（后续模型补齐）；
+- Worker：承载执行的进程/执行主机；
+- TaskWorkspace：Task 所拥有的隔离工作区。
+
+同一个 Task 的重试应创建新的 Dispatch 记录，而不是覆盖先前执行尝试。状态迁移采用集中式合法转换和条件更新。无法确认 Worker 是否已启动时使用明确的 unknown/reconciliation 状态，不把不确定性折叠成 failed，也不盲目重复启动。
+
+### 8.4 幂等与并发控制
+
+所有会创建/修改工作区资源的 API 在进入 12.2 后都应具备 request_id / operation_id 和 payload fingerprint：
+- 同一调用者、同一 request_id、同一 payload 返回同一操作结果；
+- 同一 request_id 但 payload 不同则拒绝；
+- 数据库唯一约束和仓库级锁共同防止并发重复创建；
+- 关键状态迁移使用 expected-old-state 条件更新；
+- 对外部 Git 操作，先持久化 intent，再执行，再记录观察到的结果；崩溃恢复时先 reconcile。
+
+12.1 的只读登记不引入通用 Mutation Receipt 表，但 Repository canonical identity 唯一性必须由服务层检查和数据库约束共同保护。
+
+### 8.5 Agent Session Adapter
+
+Session 不只是 session_id。未来统一记录 adapter/provider、provider_session_id、transcript reference（若 CLI 提供）、实际 cwd、task/dispatch/worktree 关联、permission mode、恢复能力和来源。恢复必须使用 Agent 实际执行 cwd，不得默认使用 UI 或终端初始目录。
+
+每种 CLI Adapter 必须声明 capabilities（例如 resume、interrupt、structured output），Master Agent 只依赖统一接口，不硬编码 Claude Code 的 session 语义。Session hibernation 不进入 Phase 12 初期范围。
+
+### 8.6 Diff Review 与 Attribution
+
+未来 Diff Review 应把评论锚定在 repository/worktree、文件、diff identity、side 和行范围上；并发更新使用 base snapshot/增量合并，避免桌面与移动端互相覆盖。代码来源 Attribution 可在后续记录 Agent/Human 行级来源，但本地审计元数据不得写入 Git，也不得替代 Git diff 和验证证据。
+
+### 8.7 隔离层次
+
+- Git worktree：隔离分支与工作树内容；
+- Bubblewrap：隔离执行进程可见的文件系统、HOME、临时目录和网络；
+- Agent Adapter/Session：管理 CLI 生命周期和恢复能力；
+- Master Agent：管理目标、计划、审批和验收。
+
+任何一层都不能替代另一层。尤其 worktree 不等同 OS sandbox。
+
+### 8.8 12.1 的具体实现边界
+
+12.1 只登记 Worker 主机上用户明确给出的既有 Git 仓库，并提供项目绑定 API。只读探测不得执行 fetch、clone、checkout、reset、config 写入或任何 remote URL 访问；不得读取/返回 remote URL。仓库身份以 Git common directory + 文件系统身份为核心，canonical path 仅作为可变定位信息。UI 在 12.1 后续小步补齐，运行中的任务行为保持不变。

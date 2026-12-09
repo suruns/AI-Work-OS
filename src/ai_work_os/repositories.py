@@ -171,11 +171,11 @@ def inspect_repository(raw_path: str) -> dict:
     if _inside(canonical, storage) or _inside(canonical, managed_root):
         raise HTTPException(status_code=422, detail="不能登记 AI Work OS 自身的存储或工作区管理目录。")
 
+    if _run_git(canonical, "rev-parse", "--is-bare-repository") == "true":
+        raise HTTPException(status_code=422, detail="暂不支持 bare Git 仓库。")
     top = Path(_run_git(canonical, "rev-parse", "--show-toplevel")).resolve()
     if top != canonical:
         raise HTTPException(status_code=422, detail="请登记 Git 仓库根目录，而不是仓库内的子目录。")
-    if _run_git(canonical, "rev-parse", "--is-bare-repository") == "true":
-        raise HTTPException(status_code=422, detail="暂不支持 bare Git 仓库。")
 
     head = _run_git(canonical, "rev-parse", "--verify", "HEAD")
     if len(head) != 40 or any(ch not in "0123456789abcdef" for ch in head.lower()):

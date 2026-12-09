@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, select
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -55,6 +55,13 @@ class ProjectRepository(Base):
     __tablename__ = "project_repositories"
     __table_args__ = (
         UniqueConstraint("project_id", "repository_id", name="uq_project_repositories_pair"),
+        Index(
+            "uq_project_repositories_one_default",
+            "project_id",
+            unique=True,
+            sqlite_where=text("is_default = 1"),
+            postgresql_where=text("is_default = true"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -299,7 +306,11 @@ def attach_project_repository(project_id: str, body: ProjectRepositoryCreate) ->
             )):
                 previous.is_default = False
             link.is_default = True
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="项目默认仓库发生并发冲突，请刷新后重试。") from exc
         db.refresh(link)
         return {
             "project_id": link.project_id,

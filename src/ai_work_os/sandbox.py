@@ -170,11 +170,14 @@ def _runtime_mounts(
             mounts.append(["--ro-bind", str(package_dir), str(package_dir)])
             dirs.add(str(package_dir))
             visible.append(str(package_dir))
-            # Launchers are sometimes wrapper scripts that exec a sibling
-            # symlink (for example claude -> claude.real -> ../lib/...).
-            # Resolving the launcher itself cannot follow that indirection,
-            # so bind the sibling symlink targets as well or they dangle
-            # inside the sandbox and execution fails with exit 127.
+            # Only follow launcher symlinks into this Node prefix's
+            # installed Claude Code package. Arbitrary sibling symlinks may
+            # point at user credentials or other host data, and read-only
+            # mounts would still expose those files to the sandbox.
+            claude_package_root = (
+                package_dir.parent / "lib" / "node_modules"
+                / "@anthropic-ai" / "claude-code"
+            ).resolve()
             try:
                 entries = sorted(package_dir.iterdir())
             except OSError:
@@ -186,8 +189,10 @@ def _runtime_mounts(
                     target = entry.resolve(strict=True)
                 except OSError:
                     continue
-                if _inside(target, package_dir) or any(
-                    _inside(target, Path(root)) for root in SYSTEM_ROOTS
+                if (
+                    not target.is_file()
+                    or not _inside(target, claude_package_root)
+                    or any(_inside(target, Path(root)) for root in SYSTEM_ROOTS)
                 ):
                     continue
                 mount = ["--ro-bind", str(target), str(target)]

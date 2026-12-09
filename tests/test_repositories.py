@@ -151,6 +151,39 @@ def test_project_repository_binding_default_and_active_task_guard(tmp_path, monk
     assert detached.json()["detached"] is True
 
 
+def test_project_default_repository_switches_atomically(tmp_path, monkeypatch):
+    first_path = make_git_repo(tmp_path / "first")
+    second_path = make_git_repo(tmp_path / "second")
+    monkeypatch.setenv("AI_WORK_OS_STORAGE", str(tmp_path / "storage"))
+    first = client.post("/repositories", json={"name": "first", "path": str(first_path)}).json()
+    second = client.post("/repositories", json={"name": "second", "path": str(second_path)}).json()
+    project = client.post("/projects", json={
+        "name": "Default switch project",
+        "slug": f"default-switch-{uuid4().hex[:8]}",
+        "workspace_path": str(tmp_path),
+    }).json()
+    project_id = project["id"]
+
+    assert client.post(f"/projects/{project_id}/repositories", json={
+        "repository_id": first["id"], "is_default": True,
+    }).status_code == 201
+    assert client.post(f"/projects/{project_id}/repositories", json={
+        "repository_id": second["id"], "is_default": True,
+    }).status_code == 201
+
+    links = client.get(f"/projects/{project_id}/repositories").json()
+    assert len([link for link in links if link["is_default"]]) == 1
+    assert next(link for link in links if link["is_default"])["repository"]["id"] == second["id"]
+
+
+def test_project_management_page_exposes_repository_controls():
+    response = client.get("/project-management")
+    assert response.status_code == 200
+    assert "登记新的本地 Git 仓库" in response.text
+    assert 'id="project-repository-list"' in response.text
+    assert 'api("/repositories")' in response.text
+
+
 def test_repository_listing_does_not_expose_remote_urls_or_credentials(tmp_path):
     repo_path = make_git_repo(tmp_path / "repo")
     subprocess.run(

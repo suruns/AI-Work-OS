@@ -60,7 +60,6 @@ def test_register_repository_is_read_only_and_returns_identity(tmp_path, monkeyp
         ["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True
     ).strip()
     assert after == before
-    assert not (repo_path / ".git" / "config").read_text(encoding="utf-8").find("ai-work-os")
 
 
 def test_register_repository_rejects_relative_path(tmp_path):

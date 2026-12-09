@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
@@ -75,6 +75,13 @@ class RepositoryCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     path: str = Field(min_length=1, max_length=4096)
 
+    @field_validator("name", "path")
+    @classmethod
+    def reject_nul(cls, value: str) -> str:
+        if "\\x00" in value:
+            raise ValueError("字段不能包含 NUL 字符")
+        return value
+
 
 class ProjectRepositoryCreate(BaseModel):
     repository_id: str = Field(min_length=1, max_length=36)
@@ -108,7 +115,10 @@ def _git_bin() -> str:
 
 
 def _run_git(path: Path, *args: str) -> str:
-    timeout = min(30, max(1, int(os.environ.get("AI_WORK_OS_GIT_PROBE_TIMEOUT_SECONDS", "8"))))
+    try:
+        timeout = min(30, max(1, int(os.environ.get("AI_WORK_OS_GIT_PROBE_TIMEOUT_SECONDS", "8"))))
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="Git 检查超时配置无效。") from exc
     try:
         result = subprocess.run(
             [_git_bin(), "-C", str(path), *args],
@@ -154,14 +164,17 @@ def _inside(path: Path, root: Path) -> bool:
 
 
 def inspect_repository(raw_path: str) -> dict:
-    supplied = Path(raw_path)
+    try:
+        supplied = Path(raw_path)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="仓库路径格式无效。") from exc
     if not supplied.is_absolute():
         raise HTTPException(status_code=422, detail="仓库路径必须是服务器上的绝对路径。")
     lexical = Path(os.path.abspath(str(supplied)))
     _reject_symlink_components(lexical)
     try:
         canonical = lexical.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise HTTPException(status_code=422, detail="仓库路径不存在或不可访问。") from exc
     if not canonical.is_dir():
         raise HTTPException(status_code=422, detail="仓库路径必须是目录。")
@@ -178,16 +191,19 @@ def inspect_repository(raw_path: str) -> dict:
         raise HTTPException(status_code=422, detail="请登记 Git 仓库根目录，而不是仓库内的子目录。")
 
     head = _run_git(canonical, "rev-parse", "--verify", "HEAD")
-    if len(head) != 40 or any(ch not in "0123456789abcdef" for ch in head.lower()):
+    if len(head) not in {40, 64} or any(ch not in "0123456789abcdef" for ch in head.lower()):
         raise HTTPException(status_code=422, detail="无法验证仓库 HEAD。")
 
     common_raw = _run_git(canonical, "rev-parse", "--path-format=absolute", "--git-common-dir")
     common_dir = Path(common_raw)
     if not common_dir.is_absolute():
         common_dir = canonical / common_dir
-    common_dir = common_dir.resolve(strict=True)
-    common_stat = common_dir.stat()
-    root_stat = canonical.stat()
+    try:
+        common_dir = common_dir.resolve(strict=True)
+        common_stat = common_dir.stat()
+        root_stat = canonical.stat()
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail="Git 仓库元数据身份不可验证。") from exc
 
     default_branch = None
     default_source = "unavailable"

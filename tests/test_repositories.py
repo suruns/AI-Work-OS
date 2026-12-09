@@ -62,6 +62,47 @@ def test_register_repository_is_read_only_and_returns_identity(tmp_path, monkeyp
     assert after == before
 
 
+def test_register_repository_supports_sha256_object_format(tmp_path, monkeypatch):
+    repo_path = tmp_path / "sha256-repo"
+    repo_path.mkdir()
+    initialized = subprocess.run(
+        ["git", "init", "--object-format=sha256", "-b", "main", str(repo_path)],
+        capture_output=True,
+    )
+    if initialized.returncode != 0:
+        pytest.skip("installed Git does not support SHA-256 object format")
+    (repo_path / "README.md").write_text("sha256 repository\\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "AI Work OS Tests",
+        "GIT_AUTHOR_EMAIL": "tests@example.invalid",
+        "GIT_COMMITTER_NAME": "AI Work OS Tests",
+        "GIT_COMMITTER_EMAIL": "tests@example.invalid",
+    }
+    subprocess.run(["git", "-C", str(repo_path), "add", "README.md"], check=True, capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(repo_path), "commit", "-m", "initial"], check=True, capture_output=True, env=env)
+    monkeypatch.setenv("AI_WORK_OS_STORAGE", str(tmp_path / "storage"))
+
+    response = client.post("/repositories", json={"name": "sha256", "path": str(repo_path)})
+    assert response.status_code == 201, response.text
+    assert len(response.json()["current_head"]) == 64
+
+
+def test_register_repository_rejects_nul_path():
+    response = client.post("/repositories", content=b'{"name":"bad","path":"/tmp/bad\\u0000path"}', headers={"Content-Type":"application/json"})
+    assert response.status_code == 422
+
+
+def test_register_repository_rejects_path_inside_storage(tmp_path, monkeypatch):
+    storage = tmp_path / "storage"
+    repo_path = make_git_repo(storage / "repo")
+    monkeypatch.setenv("AI_WORK_OS_STORAGE", str(storage))
+    response = client.post("/repositories", json={"name": "managed", "path": str(repo_path)})
+    assert response.status_code == 422
+
+
 def test_register_repository_rejects_relative_path(tmp_path):
     response = client.post("/repositories", json={"name": "relative", "path": "relative/repo"})
     assert response.status_code == 422

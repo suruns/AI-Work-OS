@@ -477,10 +477,8 @@ def _call_managed_task_tool(
         task.blocked_reason = None
         db.add(TaskEvent(task_id=task.id, event_type="task.queued", payload={
             "status": "queued", "project_id": task.project_id,
-            "created_via": "master_agent_mcp", "workspace_id": (
-                db.scalar(select(__import__("ai_work_os.workspaces", fromlist=["TaskWorkspace"]).TaskWorkspace.id)
-                          .where(__import__("ai_work_os.workspaces", fromlist=["TaskWorkspace"]).TaskWorkspace.task_id == task.id))
-            ),
+            "created_via": "master_agent_mcp",
+            "workspace_id": db.scalar(select(TaskWorkspace.id).where(TaskWorkspace.task_id == task.id)),
             "requires_approval": bool(task.requires_approval),
         }))
         value = {**_task_summary(task)}

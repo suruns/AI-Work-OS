@@ -71,7 +71,7 @@ def test_task_workspace_provisions_isolated_checked_out_worktree(tmp_path, monke
     hooks = source / ".git" / "hooks"
     hooks.mkdir(exist_ok=True)
     hook = hooks / "post-checkout"
-    hook.write_text(f"#!/bin/sh\\nprintf ran > {hook_marker}\\n", encoding="utf-8")
+    hook.write_text(f"#!/bin/sh\nprintf ran > {hook_marker}\n", encoding="utf-8")
     hook.chmod(0o755)
 
     response = client.post(f"/tasks/{task['id']}/workspace", json={"repository_id": repository_id})
@@ -83,7 +83,7 @@ def test_task_workspace_provisions_isolated_checked_out_worktree(tmp_path, monke
     assert workspace["base_branch"] == "main"
     assert (tmp_path / "storage" / "worktrees" / repository_id / task["id"] / "README.md").read_text() == "workspace fixture\n"
     assert source.joinpath("README.md").read_text() == "workspace fixture\n"
-    assert subprocess.check_output(["git", "-C", str(source), "branch", "--show-current"], text=True).strip() == "main"
+    assert not hook_marker.exists(), "repository hook must not execute during worktree provisioning"\n    assert subprocess.check_output(["git", "-C", str(source), "branch", "--show-current"], text=True).strip() == "main"
 
     task_after = client.get(f"/tasks/{task['id']}").json()
     assert task_after["status"] == "queued"

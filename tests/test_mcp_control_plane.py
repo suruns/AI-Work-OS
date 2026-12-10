@@ -64,6 +64,96 @@ def test_tool_schemas_do_not_accept_project_or_workspace_authority():
     assert "create_workflow" in tools
 
 
+
+def _attach_default_repository(factory, project_id, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from ai_work_os import workspaces
+    from ai_work_os.repositories import ProjectRepository, Repository, inspect_repository
+
+    monkeypatch.setenv("AI_WORK_OS_STORAGE", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_WORK_OS_WORKTREE_ROOT", str(tmp_path / "storage" / "worktrees"))
+    source = tmp_path / "source"
+    source.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(source)], check=True, capture_output=True)
+    (source / "README.md").write_text("master workspace fixture\n", encoding="utf-8")
+    env = {
+        **os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "AI Work OS Tests", "GIT_AUTHOR_EMAIL": "tests@example.invalid",
+        "GIT_COMMITTER_NAME": "AI Work OS Tests", "GIT_COMMITTER_EMAIL": "tests@example.invalid",
+    }
+    subprocess.run(["git", "-C", str(source), "add", "README.md"], check=True, capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(source), "commit", "-m", "initial"], check=True, capture_output=True, env=env)
+    observed = inspect_repository(str(source))
+    repository = Repository(
+        name="default fixture", canonical_path=observed["canonical_path"],
+        git_common_dir=observed["git_common_dir"], common_dev=observed["common_dev"],
+        common_ino=observed["common_ino"], root_dev=observed["root_dev"],
+        root_ino=observed["root_ino"], execution_host_id=observed["execution_host_id"],
+        default_branch=observed["default_branch"],
+        default_branch_source=observed["default_branch_source"],
+        current_branch=observed["current_branch"], current_head=observed["current_head"],
+        status="active", last_verified_at=datetime.now(timezone.utc),
+    )
+    with factory() as db:
+        db.add(repository)
+        db.flush()
+        db.add(ProjectRepository(project_id=project_id, repository_id=repository.id, is_default=True))
+        db.commit()
+        repository_id = repository.id
+    monkeypatch.setattr(workspaces, "SessionLocal", factory)
+    return repository_id, source
+
+
+def test_master_agent_create_task_uses_default_repository_worktree_and_is_idempotent(monkeypatch, tmp_path):
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        repository_id, source = _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        args = {"title": "Inspect isolated repo", "prompt": "Read README.md"}
+        first = mcp.call_tool("create_task", args, request_id="managed-task-once")
+        retry = mcp.call_tool("create_task", args, request_id="managed-task-once")
+        assert first == retry
+        with factory() as db:
+            task = db.get(Task, first["id"])
+            workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+            assert task.status == "queued"
+            assert task.workspace_path == workspace.workspace_path
+            assert task.workspace_path != str(tmp_path)
+            assert workspace.status == "ready"
+            assert Path(workspace.workspace_path, "README.md").read_text() == "master workspace fixture\n"
+            assert db.query(Task).filter_by(project_id=project_id).count() == 1
+            assert db.query(TaskWorkspace).filter_by(task_id=task.id).count() == 1
+            assert db.query(MCPToolInvocation).filter_by(request_id="s:managed-task-once").one().result["id"] == task.id
+        assert (source / "README.md").read_text() == "master workspace fixture\n"
+    finally:
+        engine.dispose()
+
+
+def test_master_agent_request_execution_approval_binds_managed_workspace(monkeypatch, tmp_path):
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        result = mcp.call_tool("request_execution", {
+            "title": "Controlled change", "prompt": "Modify a file",
+        }, request_id="managed-approval-once")
+        with factory() as db:
+            task = db.get(Task, result["id"])
+            workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+            approval = db.query(ExecutionApproval).filter_by(task_id=task.id).one()
+            assert task.status == "queued"
+            assert task.requires_approval
+            assert task.workspace_path == workspace.workspace_path
+            assert approval.workspace_path == workspace.workspace_path
+            assert approval.workspace_path != str(tmp_path)
+            assert result["approval_status"] == "pending"
+            assert approval.status == "pending"
+    finally:
+        engine.dispose()
+
+
 def test_task_creation_is_project_bound_plan_only_and_only_queues(monkeypatch, tmp_path):
     engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
     try:

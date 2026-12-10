@@ -133,6 +133,30 @@ def test_master_agent_create_task_uses_default_repository_worktree_and_is_idempo
 
 
 
+
+def test_workflow_creation_rejected_when_default_repository_is_configured(monkeypatch, tmp_path):
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        try:
+            mcp.call_tool("create_workflow", {
+                "title": "Unsupported shared DAG",
+                "tasks": [{"key": "a", "title": "A", "prompt": "A"}],
+            }, request_id="managed-workflow-rejected")
+        except mcp.ToolError as exc:
+            assert "代码交接尚未实现" in str(exc)
+        else:
+            raise AssertionError("workflow creation must not bypass the configured default repository")
+        with factory() as db:
+            assert db.query(Workflow).filter_by(project_id=project_id).count() == 0
+            assert db.query(Task).filter_by(project_id=project_id).count() == 0
+            assert db.query(MCPToolInvocation).filter_by(
+                request_id="s:managed-workflow-rejected"
+            ).count() == 0
+    finally:
+        engine.dispose()
+
+
 def test_cancelling_goal_during_workspace_preparation_never_requeues_task(monkeypatch, tmp_path):
     from ai_work_os import workspaces
     from ai_work_os.workspaces import TaskWorkspace

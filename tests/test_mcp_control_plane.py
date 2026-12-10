@@ -890,7 +890,7 @@ def test_managed_task_retry_recovers_crash_after_git_worktree_add(monkeypatch, t
         retried = mcp.call_tool("create_task", args, request_id="crash-after-git")
         task_id, workspace_path = _assert_managed_retry_completed(factory, "crash-after-git")
         assert retried["id"] == task_id
-        assert Path(workspace_path, "README.md").read_text() == "master workspace fixture\\n"
+        assert Path(workspace_path, "README.md").read_text() == "master workspace fixture\n"
     finally:
         engine.dispose()
 

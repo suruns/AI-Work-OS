@@ -1,5 +1,6 @@
 import os
 import subprocess
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -92,7 +93,7 @@ def test_task_workspace_provisions_isolated_checked_out_worktree(tmp_path, monke
 
     # A task may legitimately commit changes; that must not invalidate worktree identity.
     worktree = workspace["workspace_path"]
-    ( __import__("pathlib").Path(worktree) / "result.txt").write_text("task output\\n", encoding="utf-8")
+    (Path(worktree) / "result.txt").write_text("task output\\n", encoding="utf-8")
     git_env = {
         **os.environ,
         "GIT_CONFIG_GLOBAL": os.devnull,
@@ -147,7 +148,7 @@ def test_ready_workspace_path_replacement_is_detected_and_blocks_task(tmp_path, 
     )
     assert response.status_code == 201, response.text
     workspace = response.json()
-    original_path = __import__("pathlib").Path(workspace["workspace_path"])
+    original_path = Path(workspace["workspace_path"])
     displaced_path = original_path.with_name(original_path.name + "-displaced")
     original_path.rename(displaced_path)
     original_path.mkdir()

@@ -179,7 +179,7 @@ def _verify_worktree(record: TaskWorkspace, repository: Repository) -> bool:
     info = resolved.stat()
     listed = _git(Path(repository.canonical_path), "worktree", "list", "--porcelain", "-z")
     registered_paths = {
-        entry.removeprefix("worktree ") for entry in listed.split("\\0")
+        entry.removeprefix("worktree ") for entry in listed.split("\0")
         if entry.startswith("worktree ")
     }
     return (

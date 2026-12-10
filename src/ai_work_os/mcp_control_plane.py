@@ -185,7 +185,7 @@ def _tools() -> list[dict[str, Any]]:
         },
     ]
 
-def _create_task(db, project: Project, args: dict) -> dict:
+def _create_task(db, project: Project, args: dict, *, defer_queue: bool = False) -> dict:
     if project.status != "active":
         raise ToolError("已归档的项目不能接收新任务。")
     title = args.get("title")
@@ -206,17 +206,17 @@ def _create_task(db, project: Project, args: dict) -> dict:
         raise ToolError("verification_commands 最多包含 5 条命令；每条必须非空且不超过 2000 个字符。")
     task = Task(
         project_id=project.id, title=title.strip(), prompt=prompt,
-        workspace_path=workspace, permission_mode="plan", priority=0,
+        workspace_path=workspace, status="preparing_workspace" if defer_queue else "queued", permission_mode="plan", priority=0,
         max_attempts=1, acceptance_criteria=criteria,
         verification_commands=commands, auto_repair=False, max_repair_attempts=0,
         verification_status="pending" if commands else "not_configured",
     )
     db.add(task)
     db.flush()
-    db.add(TaskEvent(task_id=task.id, event_type="task.queued", payload={
-        "status": "queued", "project_id": project.id,
-        "created_via": "master_agent_mcp",
-    }))
+    db.add(TaskEvent(task_id=task.id,
+        event_type="workspace.preparation_requested" if defer_queue else "task.queued",
+        payload={"status": task.status, "project_id": project.id,
+                 "created_via": "master_agent_mcp"}))
     return _task_summary(task)
 
 
@@ -313,6 +313,184 @@ def _create_workflow(db, project: Project, args: dict) -> dict:
     }
 
 
+
+def _call_managed_task_tool(
+    name: str, args: dict, *, request_key: str, arguments_hash: str,
+    invocation_turn_id: str, bound_project_id: str | None,
+) -> dict | None:
+    """Create/resume a standalone task whose project has an explicit default repository."""
+    from datetime import timedelta
+    from fastapi import HTTPException
+    from .repositories import ProjectRepository, Repository
+    from .workspaces import provision_task_workspace
+
+    pending_marker = "_workspace_provisioning"
+    task_id = repository_id = None
+    with SessionLocal() as db:
+        previous = db.scalar(select(MCPToolInvocation).where(
+            MCPToolInvocation.turn_id == invocation_turn_id,
+            MCPToolInvocation.request_id == request_key,
+        ))
+        if previous is not None:
+            if (previous.project_id != bound_project_id or previous.tool_name != name
+                    or previous.arguments_hash != arguments_hash):
+                raise ToolError("该 JSON-RPC request id 已用于不同的工具参数或项目范围。")
+            if not isinstance(previous.result, dict) or not previous.result.get(pending_marker):
+                return previous.result
+            task_id = previous.result.get("task_id")
+            repository_id = previous.result.get("repository_id")
+        else:
+            project = _project(db, bound_project_id)
+            if project.status != "active":
+                raise ToolError("已归档的项目不能接收新任务。")
+            default_link = db.scalar(select(ProjectRepository).where(
+                ProjectRepository.project_id == project.id,
+                ProjectRepository.is_default.is_(True),
+            ))
+            if default_link is None:
+                return None
+            repository_id = default_link.repository_id
+            repository = db.get(Repository, repository_id)
+            if repository is None or repository.status != "active":
+                raise ToolError("项目默认仓库不可用；任务未退回共享目录。")
+            title, prompt = args.get("title"), args.get("prompt")
+            criteria = args.get("acceptance_criteria")
+            commands = args.get("verification_commands", [])
+            if not isinstance(title, str) or not title.strip() or len(title) > 240:
+                raise ToolError("title 必须是非空字符串，且长度不能超过 240 个字符。")
+            if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100000:
+                raise ToolError("prompt 必须是非空字符串，且长度不能超过 100000 个字符。")
+            if criteria is not None and (not isinstance(criteria, str) or len(criteria) > 10000):
+                raise ToolError("acceptance_criteria 必须是字符串，且长度不能超过 10000 个字符。")
+            if not isinstance(commands, list) or len(commands) > 5 or any(
+                not isinstance(command, str) or not command.strip() or len(command) > 2000
+                for command in commands
+            ):
+                raise ToolError("verification_commands 最多包含 5 条命令；每条必须非空且不超过 2000 个字符。")
+            if name == "request_execution":
+                permission_mode, requires_approval = "configured", True
+            else:
+                permission_mode, requires_approval = "plan", False
+            task = Task(
+                project_id=project.id, title=title.strip(), prompt=prompt,
+                workspace_path=project.workspace_path, status="preparing_workspace",
+                permission_mode=permission_mode, requires_approval=requires_approval,
+                priority=0, max_attempts=1, acceptance_criteria=criteria,
+                verification_commands=commands, auto_repair=False, max_repair_attempts=0,
+                verification_status="pending" if commands else "not_configured",
+            )
+            db.add(task)
+            db.flush()
+            task_id = task.id
+            db.add(TaskEvent(task_id=task.id, event_type="workspace.preparation_requested", payload={
+                "status": "preparing_workspace", "project_id": project.id,
+                "repository_id": repository_id, "created_via": "master_agent_mcp",
+                "requires_approval": requires_approval,
+            }))
+            # The pending receipt and task are committed together before any Git operation.
+            db.add(MCPToolInvocation(
+                turn_id=invocation_turn_id, project_id=project.id,
+                request_id=request_key, tool_name=name,
+                arguments_hash=arguments_hash,
+                result={pending_marker: True, "task_id": task.id, "repository_id": repository_id},
+            ))
+            turn = db.get(AgentTurn, invocation_turn_id)
+            if turn is not None:
+                active_run = db.scalar(select(MasterRun).where(
+                    MasterRun.conversation_id == turn.conversation_id,
+                    MasterRun.active_key == turn.conversation_id,
+                ))
+                if active_run is not None:
+                    if active_run.status == "cancelling":
+                        raise ToolError("当前目标正在等待关联任务停止，不能再创建新任务或工作流。")
+                    checkpoint = active_run.checkpoint if isinstance(active_run.checkpoint, dict) else {}
+                    deadline = active_run.deadline_at
+                    if deadline is not None and deadline.tzinfo is None:
+                        deadline = deadline.replace(tzinfo=timezone.utc)
+                    if (active_run.status == "blocked"
+                        or checkpoint.get("stop_reason") in {"deadline_exceeded", "step_budget_exceeded"}
+                        or (deadline is not None and deadline <= utcnow())
+                        or active_run.step_count >= active_run.max_steps):
+                        raise ToolError("当前目标已达到时限或推进预算上限，不能再创建新任务。")
+                    if db.scalar(select(MasterRunTask.id).where(
+                        MasterRunTask.master_run_id == active_run.id,
+                        MasterRunTask.task_id == task.id,
+                    )) is None:
+                        db.add(MasterRunTask(master_run_id=active_run.id, task_id=task.id, required=True))
+            db.commit()
+
+    # Idempotent retries resume the same durable provisioning intent.
+    try:
+        provision_task_workspace(task_id, repository_id, allow_preparing=True, queue_on_ready=False)
+    except Exception as exc:
+        with SessionLocal() as db:
+            task = db.get(Task, task_id)
+            receipt = db.scalar(select(MCPToolInvocation).where(
+                MCPToolInvocation.turn_id == invocation_turn_id,
+                MCPToolInvocation.request_id == request_key,
+            ))
+            if task is not None and task.status == "preparing_workspace":
+                task.status = "blocked"
+                task.blocked_reason = "隔离工作区准备失败；任务未退回共享目录执行。"
+                db.add(TaskEvent(task_id=task.id, event_type="workspace.master_agent_blocked", payload={
+                    "repository_id": repository_id, "reason": "workspace provisioning failed",
+                }))
+            if receipt is not None:
+                receipt.result = {
+                    "id": task_id, "status": "blocked",
+                    "error": "无法安全准备项目默认仓库的隔离工作区；任务已阻止执行。",
+                }
+            db.commit()
+        if isinstance(exc, ToolError):
+            raise
+        raise ToolError("无法安全准备项目默认仓库的隔离工作区；任务已阻止执行。") from exc
+
+    with SessionLocal() as db:
+        task = db.get(Task, task_id)
+        receipt = db.scalar(select(MCPToolInvocation).where(
+            MCPToolInvocation.turn_id == invocation_turn_id,
+            MCPToolInvocation.request_id == request_key,
+        ))
+        if task is None or receipt is None:
+            raise ToolError("工作区准备完成，但任务或幂等记录缺失；请使用相同 request id 重试。")
+        if task.status == "queued":
+            return receipt.result
+        if task.status != "preparing_workspace":
+            raise ToolError("任务已离开工作区准备状态，未自动恢复执行。")
+        approval_id = None
+        if name == "request_execution":
+            approval = ExecutionApproval(
+                task_id=task.id, project_id=task.project_id,
+                workspace_path=task.workspace_path,
+                scope_hash=task_scope_hash(task), status="pending",
+                expires_at=utcnow() + timedelta(hours=DEFAULT_TTL_HOURS),
+            )
+            db.add(approval)
+            db.flush()
+            approval_id = approval.id
+            db.add(TaskEvent(task_id=task.id, event_type="execution.approval_requested", payload={
+                "approval_id": approval.id, "project_id": task.project_id,
+                "permission_mode": "configured", "scope_hash": approval.scope_hash,
+                "expires_at": approval.expires_at.isoformat(),
+            }))
+        task.status = "queued"
+        task.blocked_reason = None
+        db.add(TaskEvent(task_id=task.id, event_type="task.queued", payload={
+            "status": "queued", "project_id": task.project_id,
+            "created_via": "master_agent_mcp", "workspace_id": (
+                db.scalar(select(__import__("ai_work_os.workspaces", fromlist=["TaskWorkspace"]).TaskWorkspace.id)
+                          .where(__import__("ai_work_os.workspaces", fromlist=["TaskWorkspace"]).TaskWorkspace.task_id == task.id))
+            ),
+            "requires_approval": bool(task.requires_approval),
+        }))
+        value = {**_task_summary(task)}
+        if approval_id:
+            value.update({"approval_id": approval_id, "approval_status": "pending"})
+        receipt.result = value
+        db.commit()
+        return value
+
+
 def call_tool(
     name: str, args: dict, request_id: str | int | float | None = None, *,
     project_id: str | None = None, turn_id: str | None = None,
@@ -339,6 +517,14 @@ def call_tool(
     else:
         request_key = None
         arguments_hash = None
+
+    if name in {"create_task", "request_execution"} and request_key is not None:
+        managed_value = _call_managed_task_tool(
+            name, args, request_key=request_key, arguments_hash=arguments_hash,
+            invocation_turn_id=invocation_turn_id, bound_project_id=bound_project_id,
+        )
+        if managed_value is not None:
+            return managed_value
 
     with SessionLocal() as db:
         if request_key is not None:

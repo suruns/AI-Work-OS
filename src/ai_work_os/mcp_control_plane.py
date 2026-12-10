@@ -470,7 +470,24 @@ def _call_managed_task_tool(
         if task is None or receipt is None:
             raise ToolError("工作区准备完成，但任务或幂等记录缺失；请使用相同 request id 重试。")
         if task.status == "queued":
+            if isinstance(receipt.result, dict) and receipt.result.get("_workspace_provisioning"):
+                receipt.result = _task_summary(task)
+                db.commit()
+                return receipt.result
             return receipt.result
+        if task.status == "cancelled":
+            workspace = db.scalar(select(TaskWorkspace).where(TaskWorkspace.task_id == task.id))
+            if workspace is not None:
+                workspace.status = "retained"
+                workspace.last_error = "目标在工作区准备期间被取消；工作区资源保留，未启动 Worker。"
+            db.add(TaskEvent(task_id=task.id, event_type="workspace.retained_after_cancellation", payload={
+                "workspace_id": workspace.id if workspace is not None else None,
+                "reason": "master_run_cancelled_during_preparation",
+            }))
+            value = {**_task_summary(task), "workspace_retained": workspace is not None}
+            receipt.result = value
+            db.commit()
+            return value
         if task.status != "preparing_workspace":
             raise ToolError("任务已离开工作区准备状态，未自动恢复执行。")
         approval_id = None

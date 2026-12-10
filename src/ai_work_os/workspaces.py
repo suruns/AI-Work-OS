@@ -163,7 +163,7 @@ def _verify_registered_repository(repository: Repository) -> dict:
     return observed
 
 
-def _verify_worktree(record: TaskWorkspace, repository: Repository) -> bool:
+def _verify_worktree(record: TaskWorkspace, repository: Repository, *, require_base_head: bool = True) -> bool:
     path = Path(record.workspace_path)
     if not path.exists() or path.is_symlink() or not path.is_dir():
         return False
@@ -185,7 +185,8 @@ def _verify_worktree(record: TaskWorkspace, repository: Repository) -> bool:
     return (
         top == resolved and str(resolved) in registered_paths
         and common == Path(repository.git_common_dir)
-        and branch == record.branch_name and head == record.base_commit
+        and branch == record.branch_name
+        and (not require_base_head or head == record.base_commit)
         and (record.root_dev == 0 or int(info.st_dev) == record.root_dev)
         and (record.root_ino == 0 or int(info.st_ino) == record.root_ino)
     )
@@ -216,7 +217,7 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
                     _verify_registered_repository(repository)
                     identity_valid = (
                         task.workspace_path == existing.workspace_path
-                        and _verify_worktree(existing, repository)
+                        and _verify_worktree(existing, repository, require_base_head=False)
                     )
                 except Exception:
                     identity_valid = False

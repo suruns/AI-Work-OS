@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from ai_work_os.api import app
 from ai_work_os.db import SessionLocal
-from ai_work_os.models import Task
+from ai_work_os.models import Task, TaskEvent
 from ai_work_os.workspaces import TaskWorkspace
 from ai_work_os.worker import _execute_task
 
@@ -194,14 +194,13 @@ def test_worker_blocks_execution_when_ready_worktree_identity_is_replaced(tmp_pa
 
     asyncio.run(_execute_task(task["id"], worker_id))
 
-    task_after = client.get(f"/tasks/{task['id']}").json()
-    assert task_after["status"] == "blocked"
-    assert "Worker 未启动 Agent" in task_after["blocked_reason"]
-
     with SessionLocal() as db:
+        row = db.get(Task, task["id"])
+        assert row.status == "blocked"
+        assert "Worker 未启动 Agent" in row.blocked_reason
         record = db.query(TaskWorkspace).filter_by(task_id=task["id"]).one()
         assert record.status == "retained"
-        events = db.query(__import__("ai_work_os.models", fromlist=["TaskEvent"]).TaskEvent).filter_by(
+        events = db.query(TaskEvent).filter_by(
             task_id=task["id"], event_type="workspace.execution_blocked"
         ).all()
         assert len(events) == 1

@@ -192,7 +192,10 @@ def _verify_worktree(record: TaskWorkspace, repository: Repository, *, require_b
     )
 
 
-def provision_task_workspace(task_id: str, repository_id: str) -> dict:
+def provision_task_workspace(
+    task_id: str, repository_id: str, *,
+    allow_preparing: bool = False, queue_on_ready: bool = True,
+) -> dict:
     with SessionLocal() as db:
         task = db.get(Task, task_id)
         repository = db.get(Repository, repository_id)
@@ -239,14 +242,15 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
                 raise HTTPException(status_code=409, detail="工作区处于不可自动恢复状态，请先人工检查。")
             record_id = existing.id
         else:
-            if task.status != "queued":
-                raise HTTPException(status_code=409, detail="只有尚未执行的排队任务可以创建隔离工作区。")
-            changed = db.execute(
-                update(Task).where(Task.id == task_id, Task.status == "queued")
-                .values(status="preparing_workspace")
-            ).rowcount
-            if changed != 1:
-                raise HTTPException(status_code=409, detail="任务状态已变化，请刷新后重试。")
+            if task.status == "queued":
+                changed = db.execute(
+                    update(Task).where(Task.id == task_id, Task.status == "queued")
+                    .values(status="preparing_workspace")
+                ).rowcount
+                if changed != 1:
+                    raise HTTPException(status_code=409, detail="任务状态已变化，请刷新后重试。")
+            elif not (allow_preparing and task.status == "preparing_workspace"):
+                raise HTTPException(status_code=409, detail="只有尚未执行或由 Master Agent 持有准备锁的任务可以创建隔离工作区。")
             record_id = str(uuid4())
             try:
                 observed = _verify_registered_repository(repository)
@@ -320,7 +324,8 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
             record.ready_at = datetime.now(timezone.utc)
             record.updated_at = record.ready_at
             task.workspace_path = str(target)
-            task.status = "queued"
+            if queue_on_ready:
+                task.status = "queued"
             task.blocked_reason = None
             db.add(TaskEvent(task_id=task.id, event_type="workspace.ready", payload={
                 "workspace_id": record.id, "operation_id": record.operation_id,

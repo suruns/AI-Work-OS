@@ -322,7 +322,7 @@ def _call_managed_task_tool(
     from datetime import timedelta
     from fastapi import HTTPException
     from .repositories import ProjectRepository, Repository
-    from .workspaces import provision_task_workspace
+    from .workspaces import TaskWorkspace, provision_task_workspace
 
     pending_marker = "_workspace_provisioning"
     task_id = repository_id = None

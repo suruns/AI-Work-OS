@@ -18,6 +18,8 @@ from ai_work_os.api import app
 from ai_work_os.db import Base, SessionLocal
 from ai_work_os import worker
 from ai_work_os.execution_approval import approval_is_valid, require_local_control_plane, runtime_execution_policy
+from ai_work_os.repositories import ProjectRepository, Repository
+from ai_work_os.workspaces import TaskWorkspace
 from ai_work_os.models import ExecutionApproval, Project, Task, TaskEvent, utcnow
 
 client = TestClient(app)
@@ -787,3 +789,93 @@ def test_provider_environment_changes_invalidate_approval_without_exposing_secre
     with SessionLocal() as db:
         record = db.get(Task, task["id"])
         assert approval_is_valid(db, record) is False
+
+
+def _bind_managed_workspace(project, task, tmp_path):
+    workspace = tmp_path / f"managed-{uuid4().hex}"
+    workspace.mkdir()
+    repository_root = tmp_path / f"repository-{uuid4().hex}"
+    repository_root.mkdir()
+    now = utcnow()
+    with SessionLocal() as db:
+        project_record = db.get(Project, project["id"])
+        task_record = db.get(Task, task["id"])
+        repository = Repository(
+            name="审批测试仓库", canonical_path=str(repository_root),
+            git_common_dir=str(repository_root / ".git"), common_dev=11, common_ino=22,
+            root_dev=11, root_ino=33, execution_host_id="approval-test-host",
+            default_branch="main", default_branch_source="configured",
+            current_head="a" * 40, status="active", last_verified_at=now,
+        )
+        db.add(repository)
+        db.flush()
+        db.add(ProjectRepository(
+            project_id=project_record.id, repository_id=repository.id, is_default=True,
+        ))
+        managed = TaskWorkspace(
+            task_id=task_record.id, repository_id=repository.id,
+            operation_id=str(uuid4()), owner_task_id=task_record.id,
+            execution_host_id=repository.execution_host_id,
+            workspace_path=str(workspace), branch_name=f"ai-work-os/task/{task_record.id}",
+            base_branch="main", base_commit="a" * 40,
+            common_dir=repository.git_common_dir, common_dev=11, common_ino=22,
+            root_dev=0, root_ino=0, status="ready", ready_at=now,
+        )
+        db.add(managed)
+        task_record.workspace_path = str(workspace)
+        db.commit()
+        return managed.id, repository.id, str(workspace)
+
+
+def test_managed_workspace_approval_binds_to_task_worktree(tmp_path):
+    project, task = _configured_task(tmp_path)
+    _, _, managed_path = _bind_managed_workspace(project, task, tmp_path)
+
+    requested = client.post(f"/execution-approvals/request/{task['id']}")
+    assert requested.status_code == 200, requested.text
+    approval = requested.json()
+    assert approval["workspace_path"] == managed_path
+    assert approval["scope_valid"] is True
+
+    approved = client.post(f"/execution-approvals/{approval['id']}/approve", json={})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["scope_valid"] is True
+    with SessionLocal() as db:
+        record = db.get(Task, task["id"])
+        assert approval_is_valid(db, record) is True
+
+
+def test_managed_workspace_approval_fails_closed_when_record_is_retained(tmp_path):
+    project, task = _configured_task(tmp_path)
+    workspace_id, _, _ = _bind_managed_workspace(project, task, tmp_path)
+    with SessionLocal() as db:
+        db.get(TaskWorkspace, workspace_id).status = "retained"
+        db.commit()
+
+    requested = client.post(f"/execution-approvals/request/{task['id']}")
+    assert requested.status_code == 409
+    with SessionLocal() as db:
+        assert db.scalar(select(ExecutionApproval).where(
+            ExecutionApproval.task_id == task["id"]
+        )) is None
+
+
+def test_managed_workspace_approval_is_invalidated_when_repository_identity_changes(tmp_path):
+    project, task = _configured_task(tmp_path)
+    workspace_id, _, _ = _bind_managed_workspace(project, task, tmp_path)
+    requested = client.post(f"/execution-approvals/request/{task['id']}")
+    assert requested.status_code == 200, requested.text
+    approval = requested.json()
+    approved = client.post(f"/execution-approvals/{approval['id']}/approve", json={})
+    assert approved.status_code == 200, approved.text
+
+    with SessionLocal() as db:
+        managed = db.get(TaskWorkspace, workspace_id)
+        managed.common_ino += 1
+        db.commit()
+        record = db.get(Task, task["id"])
+        assert approval_is_valid(db, record) is False
+    detail = client.get(f"/execution-approvals/{approval['id']}").json()
+    assert detail["scope_valid"] is False
+    retry_decision = client.post(f"/execution-approvals/{approval['id']}/approve", json={})
+    assert retry_decision.status_code == 409

@@ -121,3 +121,33 @@ def test_task_workspace_rejects_unbound_repository_and_running_task(tmp_path, mo
     response = client.post(f"/tasks/{task['id']}/workspace", json={"repository_id": repository_id})
     assert response.status_code == 409
     assert client.get(f"/tasks/{task['id']}/workspace").status_code == 404
+
+
+
+def test_ready_workspace_path_replacement_is_detected_and_blocks_task(tmp_path, monkeypatch):
+    task, repository_id, _ = create_project_repository_task(tmp_path, monkeypatch)
+    response = client.post(
+        f"/tasks/{task['id']}/workspace",
+        json={"repository_id": repository_id},
+    )
+    assert response.status_code == 201, response.text
+    workspace = response.json()
+    original_path = __import__("pathlib").Path(workspace["workspace_path"])
+    displaced_path = original_path.with_name(original_path.name + "-displaced")
+    original_path.rename(displaced_path)
+    original_path.mkdir()
+    (original_path / "README.md").write_text("replacement directory\\n", encoding="utf-8")
+
+    repeated = client.post(
+        f"/tasks/{task['id']}/workspace",
+        json={"repository_id": repository_id},
+    )
+    assert repeated.status_code == 409, repeated.text
+    task_after = client.get(f"/tasks/{task['id']}").json()
+    assert task_after["status"] == "blocked"
+    assert task_after["workspace_path"] == workspace["workspace_path"]
+
+    with SessionLocal() as db:
+        record = db.query(TaskWorkspace).filter_by(task_id=task["id"]).one()
+        assert record.status == "retained"
+        assert "身份" in record.last_error

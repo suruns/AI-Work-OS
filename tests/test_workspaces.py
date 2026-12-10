@@ -90,6 +90,21 @@ def test_task_workspace_provisions_isolated_checked_out_worktree(tmp_path, monke
     assert task_after["status"] == "queued"
     assert task_after["workspace_path"] == workspace["workspace_path"]
 
+    # A task may legitimately commit changes; that must not invalidate worktree identity.
+    worktree = workspace["workspace_path"]
+    ( __import__("pathlib").Path(worktree) / "result.txt").write_text("task output\\n", encoding="utf-8")
+    git_env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "AI Work OS Tests",
+        "GIT_AUTHOR_EMAIL": "tests@example.invalid",
+        "GIT_COMMITTER_NAME": "AI Work OS Tests",
+        "GIT_COMMITTER_EMAIL": "tests@example.invalid",
+    }
+    subprocess.run(["git", "-C", worktree, "add", "result.txt"], check=True, capture_output=True, env=git_env)
+    subprocess.run(["git", "-C", worktree, "commit", "-m", "task result"], check=True, capture_output=True, env=git_env)
+
     repeated = client.post(f"/tasks/{task['id']}/workspace", json={"repository_id": repository_id})
     assert repeated.status_code == 201, repeated.text
     assert repeated.json()["id"] == workspace["id"]

@@ -320,7 +320,6 @@ def _call_managed_task_tool(
 ) -> dict | None:
     """Create/resume a standalone task whose project has an explicit default repository."""
     from datetime import timedelta
-    from fastapi import HTTPException
     from .repositories import ProjectRepository, Repository
     from .workspaces import TaskWorkspace, provision_task_workspace
 

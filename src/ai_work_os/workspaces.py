@@ -212,6 +212,27 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
             if existing.repository_id != repository_id:
                 raise HTTPException(status_code=409, detail="任务已经绑定其他仓库工作区。")
             if existing.status == "ready":
+                try:
+                    _verify_registered_repository(repository)
+                    identity_valid = (
+                        task.workspace_path == existing.workspace_path
+                        and _verify_worktree(existing, repository)
+                    )
+                except Exception:
+                    identity_valid = False
+                if not identity_valid:
+                    existing.status = "retained"
+                    existing.last_error = "已就绪工作区的路径或 Git 身份发生变化；资源已保留供人工检查。"
+                    if task.status in {"queued", "preparing_workspace"}:
+                        task.status = "blocked"
+                        task.blocked_reason = "隔离工作区身份校验失败；任务未退回共享目录执行。"
+                    db.add(TaskEvent(task_id=task.id, event_type="workspace.identity_lost", payload={
+                        "workspace_id": existing.id,
+                        "operation_id": existing.operation_id,
+                        "reason": existing.last_error,
+                    }))
+                    db.commit()
+                    raise HTTPException(status_code=409, detail="工作区身份校验失败；任务已阻止执行，资源已保留。")
                 return _payload(existing)
             if existing.status != "provisioning":
                 raise HTTPException(status_code=409, detail="工作区处于不可自动恢复状态，请先人工检查。")

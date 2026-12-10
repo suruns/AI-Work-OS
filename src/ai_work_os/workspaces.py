@@ -266,9 +266,9 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
         if task.status not in {"preparing_workspace", "queued"}:
             raise HTTPException(status_code=409, detail="任务已离开工作区准备状态。")
         lock_root = _worktree_root() / ".locks"
+        _reject_symlink_components(lock_root)
         lock_root.mkdir(mode=0o700, exist_ok=True)
-        lock_path = lock_root / f"{repository.id}.lock"
-        _reject_symlink_components(lock_path)
+        lock_path = lock_root / f"{repository.id}.lock"\n        _reject_symlink_components(lock_path)
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
@@ -277,7 +277,7 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
                 _reject_symlink_components(target.parent)
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 _reject_symlink_components(target.parent)
-                _git(Path(repository.canonical_path), "worktree", "add", "--no-checkout", "-b", record.branch_name, str(target), record.base_commit)
+                _git(Path(repository.canonical_path), "worktree", "add", "-b", record.branch_name, str(target), record.base_commit)
             if not _verify_worktree(record, repository):
                 raise RuntimeError("created worktree identity did not match provisioning intent")
             info = target.stat()

@@ -778,3 +778,166 @@ def test_workflow_and_dag_tasks_are_linked_to_active_goal(monkeypatch, tmp_path)
             assert verify.verification_commands == ["python -m pytest -q"]
     finally:
         engine.dispose()
+
+
+
+class _SimulatedProcessCrash(BaseException):
+    """Bypass normal exception handlers to model an abrupt process termination."""
+
+
+def _assert_managed_retry_completed(factory, request_id):
+    from ai_work_os.workspaces import TaskWorkspace
+
+    with factory() as db:
+        receipt = db.query(MCPToolInvocation).filter_by(
+            request_id=f"s:{request_id}",
+        ).one()
+        task = db.get(Task, receipt.result["id"])
+        workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+        assert receipt.result.get("_workspace_provisioning") is None
+        assert task.status == "queued"
+        assert task.workspace_path == workspace.workspace_path
+        assert workspace.status == "ready"
+        assert db.query(Task).filter_by(id=task.id).count() == 1
+        assert db.query(TaskWorkspace).filter_by(task_id=task.id).count() == 1
+        assert db.query(TaskEvent).filter_by(
+            task_id=task.id, event_type="task.queued",
+        ).count() == 1
+        return task.id, workspace.workspace_path
+
+
+def test_managed_task_retry_recovers_crash_before_git_worktree_add(monkeypatch, tmp_path):
+    from ai_work_os import workspaces
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        original_git = workspaces._git
+        crashed = False
+
+        def crash_before_add(path, *args):
+            nonlocal crashed
+            if not crashed and args[:2] == ("worktree", "add"):
+                crashed = True
+                raise _SimulatedProcessCrash()
+            return original_git(path, *args)
+
+        monkeypatch.setattr(workspaces, "_git", crash_before_add)
+        args = {"title": "Recover before Git", "prompt": "Resume provisioning"}
+        try:
+            mcp.call_tool("create_task", args, request_id="crash-before-git")
+        except _SimulatedProcessCrash:
+            pass
+        else:
+            raise AssertionError("expected simulated process termination")
+        with factory() as db:
+            task = db.query(Task).filter_by(project_id=project_id).one()
+            receipt = db.query(MCPToolInvocation).filter_by(
+                request_id="s:crash-before-git",
+            ).one()
+            workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+            assert task.status == "preparing_workspace"
+            assert workspace.status == "provisioning"
+            assert receipt.result["_workspace_provisioning"] is True
+            assert not Path(workspace.workspace_path).exists()
+
+        monkeypatch.setattr(workspaces, "_git", original_git)
+        retried = mcp.call_tool("create_task", args, request_id="crash-before-git")
+        task_id, _ = _assert_managed_retry_completed(factory, "crash-before-git")
+        assert retried["id"] == task_id
+    finally:
+        engine.dispose()
+
+
+def test_managed_task_retry_recovers_crash_after_git_worktree_add(monkeypatch, tmp_path):
+    from ai_work_os import workspaces
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        original_verify = workspaces._verify_worktree
+        crashed = False
+
+        def crash_after_add(record, repository, **kwargs):
+            nonlocal crashed
+            if not crashed:
+                crashed = True
+                raise _SimulatedProcessCrash()
+            return original_verify(record, repository, **kwargs)
+
+        monkeypatch.setattr(workspaces, "_verify_worktree", crash_after_add)
+        args = {"title": "Recover after Git", "prompt": "Verify existing worktree"}
+        try:
+            mcp.call_tool("create_task", args, request_id="crash-after-git")
+        except _SimulatedProcessCrash:
+            pass
+        else:
+            raise AssertionError("expected simulated process termination")
+        with factory() as db:
+            task = db.query(Task).filter_by(project_id=project_id).one()
+            workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+            receipt = db.query(MCPToolInvocation).filter_by(
+                request_id="s:crash-after-git",
+            ).one()
+            assert task.status == "preparing_workspace"
+            assert workspace.status == "provisioning"
+            assert Path(workspace.workspace_path, "README.md").read_text() == "master workspace fixture\\n"
+            assert receipt.result["_workspace_provisioning"] is True
+
+        monkeypatch.setattr(workspaces, "_verify_worktree", original_verify)
+        retried = mcp.call_tool("create_task", args, request_id="crash-after-git")
+        task_id, workspace_path = _assert_managed_retry_completed(factory, "crash-after-git")
+        assert retried["id"] == task_id
+        assert Path(workspace_path, "README.md").read_text() == "master workspace fixture\\n"
+    finally:
+        engine.dispose()
+
+
+def test_managed_task_retry_recovers_crash_after_workspace_ready_before_queue(monkeypatch, tmp_path):
+    from ai_work_os import workspaces
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        original_provision = workspaces.provision_task_workspace
+        crashed = False
+
+        def crash_before_master_finalization(task_id, repository_id, **kwargs):
+            nonlocal crashed
+            result = original_provision(task_id, repository_id, **kwargs)
+            if not crashed:
+                crashed = True
+                raise _SimulatedProcessCrash()
+            return result
+
+        monkeypatch.setattr(workspaces, "provision_task_workspace", crash_before_master_finalization)
+        args = {"title": "Recover before queue", "prompt": "Finalize the prepared workspace"}
+        try:
+            mcp.call_tool("create_task", args, request_id="crash-before-queue")
+        except _SimulatedProcessCrash:
+            pass
+        else:
+            raise AssertionError("expected simulated process termination")
+        with factory() as db:
+            task = db.query(Task).filter_by(project_id=project_id).one()
+            workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+            receipt = db.query(MCPToolInvocation).filter_by(
+                request_id="s:crash-before-queue",
+            ).one()
+            assert task.status == "preparing_workspace"
+            assert task.workspace_path == workspace.workspace_path
+            assert workspace.status == "ready"
+            assert receipt.result["_workspace_provisioning"] is True
+            assert db.query(TaskEvent).filter_by(
+                task_id=task.id, event_type="task.queued",
+            ).count() == 0
+
+        monkeypatch.setattr(workspaces, "provision_task_workspace", original_provision)
+        retried = mcp.call_tool("create_task", args, request_id="crash-before-queue")
+        task_id, _ = _assert_managed_retry_completed(factory, "crash-before-queue")
+        assert retried["id"] == task_id
+    finally:
+        engine.dispose()

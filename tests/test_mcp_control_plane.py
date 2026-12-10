@@ -134,6 +134,38 @@ def test_master_agent_create_task_uses_default_repository_worktree_and_is_idempo
 
 
 
+
+def test_cancellation_before_git_provisioning_returns_cancelled_not_blocked(monkeypatch, tmp_path):
+    from ai_work_os import workspaces
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        mcp.call_tool("start_goal", {"goal": "准备前取消"}, request_id="cancel-before-provision-start")
+        original = workspaces.provision_task_workspace
+
+        def cancel_before_provision(task_id, repository_id, **kwargs):
+            mcp.call_tool("cancel_goal", {}, request_id="cancel-before-provision-goal")
+            return original(task_id, repository_id, **kwargs)
+
+        monkeypatch.setattr(workspaces, "provision_task_workspace", cancel_before_provision)
+        result = mcp.call_tool("create_task", {
+            "title": "Cancelled before Git", "prompt": "Must not provision or execute",
+        }, request_id="cancel-before-provision-task")
+        assert result["status"] == "cancelled"
+        assert result["workspace_retained"] is False
+        with factory() as db:
+            task = db.get(Task, result["id"])
+            assert task.status == "cancelled"
+            assert db.query(TaskWorkspace).filter_by(task_id=task.id).count() == 0
+            assert db.query(MCPToolInvocation).filter_by(
+                request_id="s:cancel-before-provision-task"
+            ).one().result["status"] == "cancelled"
+    finally:
+        engine.dispose()
+
+
 def test_workflow_creation_rejected_when_default_repository_is_configured(monkeypatch, tmp_path):
     engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
     try:

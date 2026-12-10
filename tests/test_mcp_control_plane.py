@@ -883,7 +883,7 @@ def test_managed_task_retry_recovers_crash_after_git_worktree_add(monkeypatch, t
             ).one()
             assert task.status == "preparing_workspace"
             assert workspace.status == "provisioning"
-            assert Path(workspace.workspace_path, "README.md").read_text() == "master workspace fixture\\n"
+            assert Path(workspace.workspace_path, "README.md").read_text() == "master workspace fixture\n"
             assert receipt.result["_workspace_provisioning"] is True
 
         monkeypatch.setattr(workspaces, "_verify_worktree", original_verify)

@@ -102,6 +102,17 @@ def test_task_workspace_provisions_isolated_checked_out_worktree(tmp_path, monke
 
 def test_task_workspace_rejects_unbound_repository_and_running_task(tmp_path, monkeypatch):
     task, repository_id, _ = create_project_repository_task(tmp_path, monkeypatch)
+    unbound_path = make_repository(tmp_path / "unbound-source")
+    unbound = client.post("/repositories", json={
+        "name": "unbound repository", "path": str(unbound_path),
+    })
+    assert unbound.status_code == 201, unbound.text
+    unbound_response = client.post(
+        f"/tasks/{task['id']}/workspace",
+        json={"repository_id": unbound.json()["id"]},
+    )
+    assert unbound_response.status_code == 409
+
     with SessionLocal() as db:
         row = db.get(Task, task["id"])
         row.status = "running"

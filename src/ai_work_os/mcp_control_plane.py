@@ -418,7 +418,22 @@ def _call_managed_task_tool(
                         MasterRunTask.task_id == task.id,
                     )) is None:
                         db.add(MasterRunTask(master_run_id=active_run.id, task_id=task.id, required=True))
-            db.commit()
+            try:
+                db.commit()
+            except IntegrityError:
+                # Concurrent duplicate JSON-RPC delivery: resume the winning durable receipt.
+                db.rollback()
+                previous = db.scalar(select(MCPToolInvocation).where(
+                    MCPToolInvocation.turn_id == invocation_turn_id,
+                    MCPToolInvocation.request_id == request_key,
+                ))
+                if (previous is None or previous.project_id != bound_project_id
+                        or previous.tool_name != name or previous.arguments_hash != arguments_hash):
+                    raise ToolError("工具调用幂等性冲突：request id 已被不同参数或项目范围使用。")
+                if not isinstance(previous.result, dict) or not previous.result.get(pending_marker):
+                    return previous.result
+                task_id = previous.result.get("task_id")
+                repository_id = previous.result.get("repository_id")
 
     # Idempotent retries resume the same durable provisioning intent.
     try:

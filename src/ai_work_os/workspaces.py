@@ -180,7 +180,8 @@ def _verify_worktree(record: TaskWorkspace, repository: Repository) -> bool:
     return (
         top == resolved and common == Path(repository.git_common_dir)
         and branch == record.branch_name and head == record.base_commit
-        and int(info.st_dev) == record.root_dev and int(info.st_ino) == record.root_ino
+        and (record.root_dev == 0 or int(info.st_dev) == record.root_dev)
+        and (record.root_ino == 0 or int(info.st_ino) == record.root_ino)
     )
 
 
@@ -273,6 +274,7 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
             fcntl.flock(fd, fcntl.LOCK_EX)
             target = Path(record.workspace_path)
             if not target.exists():
+                _reject_symlink_components(target.parent)
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 _reject_symlink_components(target.parent)
                 _git(Path(repository.canonical_path), "worktree", "add", "--no-checkout", "-b", record.branch_name, str(target), record.base_commit)

@@ -67,6 +67,12 @@ def create_project_repository_task(tmp_path, monkeypatch):
 
 def test_task_workspace_provisions_isolated_checked_out_worktree(tmp_path, monkeypatch):
     task, repository_id, source = create_project_repository_task(tmp_path, monkeypatch)
+    hook_marker = tmp_path / "hook-ran"
+    hooks = source / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    hook = hooks / "post-checkout"
+    hook.write_text(f"#!/bin/sh\\nprintf ran > {hook_marker}\\n", encoding="utf-8")
+    hook.chmod(0o755)
 
     response = client.post(f"/tasks/{task['id']}/workspace", json={"repository_id": repository_id})
     assert response.status_code == 201, response.text

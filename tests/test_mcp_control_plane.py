@@ -132,6 +132,43 @@ def test_master_agent_create_task_uses_default_repository_worktree_and_is_idempo
         engine.dispose()
 
 
+
+def test_cancelling_goal_during_workspace_preparation_never_requeues_task(monkeypatch, tmp_path):
+    from ai_work_os import workspaces
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        mcp.call_tool("start_goal", {"goal": "可取消的隔离任务"}, request_id="managed-cancel-start")
+        original = workspaces.provision_task_workspace
+
+        def provision_then_cancel(task_id, repository_id, **kwargs):
+            result = original(task_id, repository_id, **kwargs)
+            cancelled = mcp.call_tool("cancel_goal", {}, request_id="managed-cancel-during-prepare")
+            assert cancelled["status"] == "cancelled"
+            return result
+
+        monkeypatch.setattr(workspaces, "provision_task_workspace", provision_then_cancel)
+        result = mcp.call_tool("create_task", {
+            "title": "Will be cancelled", "prompt": "Do not execute after cancellation",
+        }, request_id="managed-cancel-task")
+        assert result["status"] == "cancelled"
+        assert result["workspace_retained"] is True
+        with factory() as db:
+            task = db.get(Task, result["id"])
+            workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+            receipt = db.query(MCPToolInvocation).filter_by(request_id="s:managed-cancel-task").one()
+            assert task.status == "cancelled"
+            assert workspace.status == "retained"
+            assert receipt.result["status"] == "cancelled"
+            assert not db.query(TaskEvent).filter_by(
+                task_id=task.id, event_type="task.queued"
+            ).count()
+    finally:
+        engine.dispose()
+
+
 def test_master_agent_request_execution_approval_binds_managed_workspace(monkeypatch, tmp_path):
     from ai_work_os.workspaces import TaskWorkspace
 

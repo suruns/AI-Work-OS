@@ -293,14 +293,17 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
             raise HTTPException(status_code=409, detail="工作区准备记录不完整。")
         if task.status not in {"preparing_workspace", "queued"}:
             raise HTTPException(status_code=409, detail="任务已离开工作区准备状态。")
-        lock_root = _worktree_root() / ".locks"
-        _reject_symlink_components(lock_root)
-        lock_root.mkdir(mode=0o700, exist_ok=True)
-        lock_path = lock_root / f"{repository.id}.lock"
-        _reject_symlink_components(lock_path)
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        fd: int | None = None
+        lock_acquired = False
         try:
+            lock_root = _worktree_root() / ".locks"
+            _reject_symlink_components(lock_root)
+            lock_root.mkdir(mode=0o700, exist_ok=True)
+            lock_path = lock_root / f"{repository.id}.lock"
+            _reject_symlink_components(lock_path)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
+            lock_acquired = True
             target = Path(record.workspace_path)
             if not target.exists():
                 _reject_symlink_components(target.parent)
@@ -344,8 +347,10 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
             db.commit()
             raise HTTPException(status_code=422, detail="工作区准备结果无法确认；任务已阻止执行，资源已保留。") from exc
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
+            if fd is not None:
+                if lock_acquired:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
 
 
 @router.post("/tasks/{task_id}/workspace", status_code=201)

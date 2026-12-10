@@ -571,6 +571,16 @@ def call_tool(
             ))
             if default_link is not None:
                 raise ToolError("当前项目已设置默认仓库，但工作流任务之间的代码交接尚未实现。请先拆分为独立单任务，或暂不使用默认仓库创建工作流。")
+    if name in {"create_task", "request_execution"} and request_key is None:
+        from .repositories import ProjectRepository
+        with SessionLocal() as db:
+            project = _project(db, bound_project_id)
+            default_link = db.scalar(select(ProjectRepository).where(
+                ProjectRepository.project_id == project.id,
+                ProjectRepository.is_default.is_(True),
+            ))
+            if default_link is not None:
+                raise ToolError("项目已配置默认仓库；隔离任务创建必须使用带 request id 的 MCP 调用，以确保可恢复和幂等。")
     if name in {"create_task", "request_execution"} and request_key is not None:
         managed_value = _call_managed_task_tool(
             name, args, request_key=request_key, arguments_hash=arguments_hash,

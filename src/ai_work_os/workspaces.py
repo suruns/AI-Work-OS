@@ -177,8 +177,14 @@ def _verify_worktree(record: TaskWorkspace, repository: Repository) -> bool:
     branch = _git(resolved, "symbolic-ref", "--quiet", "--short", "HEAD")
     head = _git(resolved, "rev-parse", "--verify", "HEAD")
     info = resolved.stat()
+    listed = _git(Path(repository.canonical_path), "worktree", "list", "--porcelain")
+    registered_paths = {
+        line.removeprefix("worktree ") for line in listed.splitlines()
+        if line.startswith("worktree ")
+    }
     return (
-        top == resolved and common == Path(repository.git_common_dir)
+        top == resolved and str(resolved) in registered_paths
+        and common == Path(repository.git_common_dir)
         and branch == record.branch_name and head == record.base_commit
         and (record.root_dev == 0 or int(info.st_dev) == record.root_dev)
         and (record.root_ino == 0 or int(info.st_ino) == record.root_ino)

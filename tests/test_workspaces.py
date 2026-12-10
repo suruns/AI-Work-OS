@@ -1,3 +1,4 @@
+import asyncio
 import os
 import subprocess
 from pathlib import Path
@@ -7,8 +8,9 @@ from fastapi.testclient import TestClient
 
 from ai_work_os.api import app
 from ai_work_os.db import SessionLocal
-from ai_work_os.models import Task
+from ai_work_os.models import Task, TaskEvent
 from ai_work_os.workspaces import TaskWorkspace
+from ai_work_os.worker import _execute_task
 
 client = TestClient(app)
 
@@ -167,3 +169,39 @@ def test_ready_workspace_path_replacement_is_detected_and_blocks_task(tmp_path, 
         record = db.query(TaskWorkspace).filter_by(task_id=task["id"]).one()
         assert record.status == "retained"
         assert "身份" in record.last_error
+
+
+def test_worker_blocks_execution_when_ready_worktree_identity_is_replaced(tmp_path, monkeypatch):
+    task, repository_id, _ = create_project_repository_task(tmp_path, monkeypatch)
+    response = client.post(
+        f"/tasks/{task['id']}/workspace",
+        json={"repository_id": repository_id},
+    )
+    assert response.status_code == 201, response.text
+    workspace = response.json()
+    original_path = Path(workspace["workspace_path"])
+    displaced_path = original_path.with_name(original_path.name + "-displaced")
+    original_path.rename(displaced_path)
+    original_path.mkdir()
+    (original_path / "README.md").write_text("replacement\\n", encoding="utf-8")
+
+    worker_id = "workspace-preflight-test"
+    with SessionLocal() as db:
+        row = db.get(Task, task["id"])
+        row.status = "running"
+        row.worker_id = worker_id
+        db.commit()
+
+    asyncio.run(_execute_task(task["id"], worker_id))
+
+    with SessionLocal() as db:
+        row = db.get(Task, task["id"])
+        assert row.status == "blocked"
+        assert "Worker 未启动 Agent" in row.blocked_reason
+        record = db.query(TaskWorkspace).filter_by(task_id=task["id"]).one()
+        assert record.status == "retained"
+        events = db.query(TaskEvent).filter_by(
+            task_id=task["id"], event_type="workspace.execution_blocked"
+        ).all()
+        assert len(events) == 1
+        assert events[0].payload["process_started"] is False

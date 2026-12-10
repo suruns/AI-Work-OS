@@ -85,7 +85,7 @@ def _git_bin() -> str:
 def _git(path: Path, *args: str) -> str:
     timeout = min(60, max(1, int(os.environ.get("AI_WORK_OS_GIT_PROBE_TIMEOUT_SECONDS", "8"))))
     result = subprocess.run(
-        [_git_bin(), "-C", str(path), *args],
+        [_git_bin(), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", str(path), *args],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", timeout=timeout,
         check=False, shell=False, env=_git_environment(),

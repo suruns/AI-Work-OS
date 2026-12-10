@@ -552,6 +552,7 @@ def call_tool(
     if name == "create_workflow":
         # Preserve completed idempotent retries, but do not create a DAG that silently
         # shares the project directory when an explicit managed repository is selected.
+        from .repositories import ProjectRepository
         with SessionLocal() as db:
             if request_key is not None:
                 previous = db.scalar(select(MCPToolInvocation).where(
@@ -564,9 +565,9 @@ def call_tool(
                         raise ToolError("该 JSON-RPC request id 已用于不同的工具参数或项目范围。")
                     return previous.result
             project = _project(db, bound_project_id)
-            default_link = db.scalar(select(__import__("ai_work_os.repositories", fromlist=["ProjectRepository"]).ProjectRepository).where(
-                __import__("ai_work_os.repositories", fromlist=["ProjectRepository"]).ProjectRepository.project_id == project.id,
-                __import__("ai_work_os.repositories", fromlist=["ProjectRepository"]).ProjectRepository.is_default.is_(True),
+            default_link = db.scalar(select(ProjectRepository).where(
+                ProjectRepository.project_id == project.id,
+                ProjectRepository.is_default.is_(True),
             ))
             if default_link is not None:
                 raise ToolError("当前项目已设置默认仓库，但工作流任务之间的代码交接尚未实现。请先拆分为独立单任务，或暂不使用默认仓库创建工作流。")

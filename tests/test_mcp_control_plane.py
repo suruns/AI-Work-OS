@@ -7,6 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ai_work_os import mcp_control_plane as mcp
+from ai_work_os import workspaces  # register TaskWorkspace metadata before isolated DB creation
 from ai_work_os.db import Base
 from ai_work_os.models import (AgentTurn, Conversation, ConversationMessage, ExecutionApproval, MCPToolInvocation, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow)
 

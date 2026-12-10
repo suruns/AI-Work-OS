@@ -15,6 +15,8 @@ from .db import Base, SessionLocal, engine, ensure_schema_compatibility
 from .models import AgentTurn, AgentTurnEvent, Conversation, ConversationMessage, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, Worker, elapsed_ms
 from .sandbox import build_sandbox_invocation, sandbox_mode
 from .execution_approval import approval_is_valid, expire_approval_if_needed
+from .repositories import Repository
+from .workspaces import TaskWorkspace, _verify_registered_repository, _verify_worktree
 
 def heartbeat_worker(worker_id: str, concurrency: int | None = None) -> None:
     """Persist process liveness; active task ownership remains authoritative on Task rows."""
@@ -1037,6 +1039,49 @@ async def _execute_task(task_id: str, worker_id: str) -> None:
         task = db.get(Task, task_id)
         if task is None or task.status != "running" or task.worker_id != worker_id:
             return
+        workspace_record = db.scalar(
+            select(TaskWorkspace).where(TaskWorkspace.task_id == task_id)
+        )
+        if workspace_record is not None:
+            repository = db.get(Repository, workspace_record.repository_id)
+            identity_valid = False
+            try:
+                identity_valid = bool(
+                    repository is not None
+                    and workspace_record.status == "ready"
+                    and workspace_record.owner_task_id == task.id
+                    and workspace_record.execution_host_id == repository.execution_host_id
+                    and task.workspace_path == workspace_record.workspace_path
+                    and _verify_registered_repository(repository)
+                    and _verify_worktree(
+                        workspace_record, repository, require_base_head=False
+                    )
+                )
+            except Exception:
+                identity_valid = False
+            if not identity_valid:
+                workspace_record.status = "retained"
+                workspace_record.last_error = (
+                    "Worker 启动前工作区身份校验失败；资源已保留供人工检查。"
+                )
+                task.status = "blocked"
+                task.blocked_reason = (
+                    "隔离工作区身份校验失败；Worker 未启动 Agent，任务未退回共享目录执行。"
+                )
+                task.worker_id = None
+                task.lease_expires_at = None
+                db.add(TaskEvent(
+                    task_id=task.id,
+                    event_type="workspace.execution_blocked",
+                    payload={
+                        "workspace_id": workspace_record.id,
+                        "operation_id": workspace_record.operation_id,
+                        "reason": workspace_record.last_error,
+                        "process_started": False,
+                    },
+                ))
+                db.commit()
+                return
         workspace = Path(task.workspace_path)
         prompt = task.prompt
         prompt = (

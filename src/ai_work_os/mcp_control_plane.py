@@ -439,24 +439,36 @@ def _call_managed_task_tool(
     try:
         provision_task_workspace(task_id, repository_id, allow_preparing=True, queue_on_ready=False)
     except Exception as exc:
+        cancelled_result = None
         with SessionLocal() as db:
             task = db.get(Task, task_id)
             receipt = db.scalar(select(MCPToolInvocation).where(
                 MCPToolInvocation.turn_id == invocation_turn_id,
                 MCPToolInvocation.request_id == request_key,
             ))
-            if task is not None and task.status == "preparing_workspace":
-                task.status = "blocked"
-                task.blocked_reason = "隔离工作区准备失败；任务未退回共享目录执行。"
-                db.add(TaskEvent(task_id=task.id, event_type="workspace.master_agent_blocked", payload={
-                    "repository_id": repository_id, "reason": "workspace provisioning failed",
-                }))
-            if receipt is not None:
-                receipt.result = {
-                    "id": task_id, "status": "blocked",
-                    "error": "无法安全准备项目默认仓库的隔离工作区；任务已阻止执行。",
-                }
+            if task is not None and task.status == "cancelled":
+                workspace = db.scalar(select(TaskWorkspace).where(TaskWorkspace.task_id == task.id))
+                if workspace is not None:
+                    workspace.status = "retained"
+                    workspace.last_error = "目标在工作区准备期间被取消；工作区资源保留，未启动 Worker。"
+                cancelled_result = {**_task_summary(task), "workspace_retained": workspace is not None}
+                if receipt is not None:
+                    receipt.result = cancelled_result
+            else:
+                if task is not None and task.status == "preparing_workspace":
+                    task.status = "blocked"
+                    task.blocked_reason = "隔离工作区准备失败；任务未退回共享目录执行。"
+                    db.add(TaskEvent(task_id=task.id, event_type="workspace.master_agent_blocked", payload={
+                        "repository_id": repository_id, "reason": "workspace provisioning failed",
+                    }))
+                if receipt is not None:
+                    receipt.result = {
+                        "id": task_id, "status": "blocked",
+                        "error": "无法安全准备项目默认仓库的隔离工作区；任务已阻止执行。",
+                    }
             db.commit()
+        if cancelled_result is not None:
+            return cancelled_result
         if isinstance(exc, ToolError):
             raise
         raise ToolError("无法安全准备项目默认仓库的隔离工作区；任务已阻止执行。") from exc

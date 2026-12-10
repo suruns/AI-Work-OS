@@ -14,7 +14,7 @@ import sys
 from datetime import timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 BROKER_SOCKET = os.getenv("AI_WORK_OS_MCP_BROKER_SOCKET", "").strip()
 if not BROKER_SOCKET:
@@ -500,8 +500,59 @@ def _call_managed_task_tool(
             receipt.result = value
             db.commit()
             return value
+        cancelled_run_id = db.scalar(select(MasterRun.id).join(
+            MasterRunTask, MasterRunTask.master_run_id == MasterRun.id,
+        ).where(
+            MasterRunTask.task_id == task.id,
+            MasterRun.status.in_({"cancelling", "cancelled"}),
+        ).limit(1))
+        if cancelled_run_id is not None:
+            task.status = "cancelled"
+            task.cancel_requested = True
+            task.finished_at = utcnow()
+            task.error_summary = "MasterRun cancelled during workspace preparation"
+            workspace = db.scalar(select(TaskWorkspace).where(TaskWorkspace.task_id == task.id))
+            if workspace is not None:
+                workspace.status = "retained"
+                workspace.last_error = "所属目标已取消；工作区资源保留，未启动 Worker。"
+            value = {**_task_summary(task), "workspace_retained": workspace is not None}
+            receipt.result = value
+            db.add(TaskEvent(task_id=task.id, event_type="workspace.retained_after_cancellation", payload={
+                "workspace_id": workspace.id if workspace is not None else None,
+                "reason": "master_run_cancelled_during_preparation",
+            }))
+            db.commit()
+            return value
         if task.status != "preparing_workspace":
             raise ToolError("任务已离开工作区准备状态，未自动恢复执行。")
+        changed = db.execute(update(Task).where(
+            Task.id == task.id, Task.status == "preparing_workspace", Task.cancel_requested == 0,
+        ).values(status="queued", blocked_reason=None)).rowcount
+        if changed != 1:
+            db.rollback()
+            with SessionLocal() as state_db:
+                current = state_db.get(Task, task_id)
+                current_receipt = state_db.scalar(select(MCPToolInvocation).where(
+                    MCPToolInvocation.turn_id == invocation_turn_id,
+                    MCPToolInvocation.request_id == request_key,
+                ))
+                if current is not None and current.status == "cancelled":
+                    workspace = state_db.scalar(select(TaskWorkspace).where(TaskWorkspace.task_id == task_id))
+                    if workspace is not None:
+                        workspace.status = "retained"
+                        workspace.last_error = "目标在工作区准备期间被取消；工作区资源保留，未启动 Worker。"
+                    value = {**_task_summary(current), "workspace_retained": workspace is not None}
+                    if current_receipt is not None:
+                        current_receipt.result = value
+                    state_db.add(TaskEvent(task_id=task_id, event_type="workspace.retained_after_cancellation", payload={
+                        "workspace_id": workspace.id if workspace is not None else None,
+                        "reason": "master_run_cancelled_during_preparation",
+                    }))
+                    state_db.commit()
+                    return value
+            raise ToolError("任务在工作区准备期间状态发生变化；未启动 Worker。")
+        task.status = "queued"
+        task.blocked_reason = None
         approval_id = None
         if name == "request_execution":
             approval = ExecutionApproval(
@@ -518,8 +569,6 @@ def _call_managed_task_tool(
                 "permission_mode": "configured", "scope_hash": approval.scope_hash,
                 "expires_at": approval.expires_at.isoformat(),
             }))
-        task.status = "queued"
-        task.blocked_reason = None
         db.add(TaskEvent(task_id=task.id, event_type="task.queued", payload={
             "status": "queued", "project_id": task.project_id,
             "created_via": "master_agent_mcp",

@@ -274,7 +274,8 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
         lock_root = _worktree_root() / ".locks"
         _reject_symlink_components(lock_root)
         lock_root.mkdir(mode=0o700, exist_ok=True)
-        lock_path = lock_root / f"{repository.id}.lock"\n        _reject_symlink_components(lock_path)
+        lock_path = lock_root / f"{repository.id}.lock"
+        _reject_symlink_components(lock_path)
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)

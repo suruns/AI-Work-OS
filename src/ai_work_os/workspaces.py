@@ -177,10 +177,10 @@ def _verify_worktree(record: TaskWorkspace, repository: Repository) -> bool:
     branch = _git(resolved, "symbolic-ref", "--quiet", "--short", "HEAD")
     head = _git(resolved, "rev-parse", "--verify", "HEAD")
     info = resolved.stat()
-    listed = _git(Path(repository.canonical_path), "worktree", "list", "--porcelain")
+    listed = _git(Path(repository.canonical_path), "worktree", "list", "--porcelain", "-z")
     registered_paths = {
-        line.removeprefix("worktree ") for line in listed.splitlines()
-        if line.startswith("worktree ")
+        entry.removeprefix("worktree ") for entry in listed.split("\\0")
+        if entry.startswith("worktree ")
     }
     return (
         top == resolved and str(resolved) in registered_paths

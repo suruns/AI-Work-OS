@@ -187,7 +187,7 @@ def _tools() -> list[dict[str, Any]]:
         },
     ]
 
-def _create_task(db, project: Project, args: dict, *, defer_queue: bool = False) -> dict:
+def _create_task(db, project: Project, args: dict) -> dict:
     if project.status != "active":
         raise ToolError("已归档的项目不能接收新任务。")
     title = args.get("title")
@@ -208,17 +208,17 @@ def _create_task(db, project: Project, args: dict, *, defer_queue: bool = False)
         raise ToolError("verification_commands 最多包含 5 条命令；每条必须非空且不超过 2000 个字符。")
     task = Task(
         project_id=project.id, title=title.strip(), prompt=prompt,
-        workspace_path=workspace, status="preparing_workspace" if defer_queue else "queued", permission_mode="plan", priority=0,
+        workspace_path=workspace, permission_mode="plan", priority=0,
         max_attempts=1, acceptance_criteria=criteria,
         verification_commands=commands, auto_repair=False, max_repair_attempts=0,
         verification_status="pending" if commands else "not_configured",
     )
     db.add(task)
     db.flush()
-    db.add(TaskEvent(task_id=task.id,
-        event_type="workspace.preparation_requested" if defer_queue else "task.queued",
-        payload={"status": task.status, "project_id": project.id,
-                 "created_via": "master_agent_mcp"}))
+    db.add(TaskEvent(task_id=task.id, event_type="task.queued", payload={
+        "status": "queued", "project_id": project.id,
+        "created_via": "master_agent_mcp",
+    }))
     return _task_summary(task)
 
 

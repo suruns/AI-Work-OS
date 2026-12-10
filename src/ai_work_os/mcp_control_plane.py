@@ -21,6 +21,8 @@ if not BROKER_SOCKET:
     from .db import Base, SessionLocal, engine, ensure_schema_compatibility
     from .models import AgentTurn, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, MCPToolInvocation, ExecutionApproval, utcnow
     from .execution_approval import DEFAULT_TTL_HOURS, task_scope_hash
+    # Register repository/worktree tables before this MCP process initializes its DB schema.
+    from . import workspaces as _workspaces
     Base.metadata.create_all(bind=engine)
     ensure_schema_compatibility()
 else:

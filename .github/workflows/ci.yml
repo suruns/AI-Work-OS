@@ -24,6 +24,11 @@ jobs:
           AI_WORK_OS_DB: sqlite:///./test-ai-work-os.db
           AI_WORK_OS_STORAGE: ./test-storage
         run: pytest -q -m "not e2e"
+      - name: Run execution approval tests explicitly
+        env:
+          AI_WORK_OS_DB: sqlite:///./test-execution-approval.db
+          AI_WORK_OS_STORAGE: ./test-execution-approval-storage
+        run: pytest -q tests/test_execution_approval.py
       - name: Run Phase 11.6 goal orchestration acceptance
         run: bash scripts/acceptance/phase-11-6.sh
       - name: Run Dashboard E2E tests three times

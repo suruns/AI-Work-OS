@@ -68,3 +68,10 @@ def test_e2e_extra_pins_playwright_to_the_preinstalled_browser_revision():
     root = Path(__file__).resolve().parents[1]
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     assert 'e2e = ["playwright==1.64.1"]' in pyproject
+
+
+
+def test_managed_workspace_execution_acceptance_script_is_valid_python():
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "acceptance" / "managed_workspace_execution.py"
+    compile(script.read_text(encoding="utf-8"), str(script), "exec")

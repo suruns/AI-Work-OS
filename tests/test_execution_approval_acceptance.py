@@ -1,4 +1,5 @@
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -75,3 +76,19 @@ def test_managed_workspace_execution_acceptance_script_is_valid_python():
     root = Path(__file__).resolve().parents[1]
     script = root / "scripts" / "acceptance" / "managed_workspace_execution.py"
     compile(script.read_text(encoding="utf-8"), str(script), "exec")
+
+
+
+def test_managed_workspace_verification_commands_are_argv_safe():
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "acceptance" / "managed_workspace_execution.py"
+    namespace = runpy.run_path(str(script), run_name="managed_workspace_acceptance_test")
+    commands = namespace["_verification_commands"](
+        "managed-approval-proof.txt",
+        "仅写入任务专属 worktree",
+    )
+    assert commands == [
+        "test -f managed-approval-proof.txt",
+        "grep -Fx '仅写入任务专属 worktree' managed-approval-proof.txt",
+    ]
+    assert all("&&" not in command for command in commands)

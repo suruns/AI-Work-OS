@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,14 @@ def _git(path: Path, *args: str, env: dict[str, str] | None = None) -> str:
     if result.returncode:
         raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr}")
     return result.stdout.strip()
+
+
+def _verification_commands(target_name: str, target_content: str) -> list[str]:
+    """Return argv-style verification commands; the worker does not invoke a shell."""
+    return [
+        f"test -f {shlex.quote(target_name)}",
+        f"grep -Fx {shlex.quote(target_content)} {shlex.quote(target_name)}",
+    ]
 
 
 def main() -> int:
@@ -69,7 +78,6 @@ def main() -> int:
         from ai_work_os.api import app
         from ai_work_os.db import Base, SessionLocal, engine
         from ai_work_os.models import ExecutionApproval, Project, Task, TaskEvent
-        from ai_work_os.repositories import ProjectRepository, Repository
         from ai_work_os import worker, workspaces
 
         Base.metadata.create_all(bind=engine)
@@ -112,9 +120,7 @@ def main() -> int:
             "permission_mode": "configured",
             "max_attempts": 1,
             "acceptance_criteria": "目标文件只存在于任务专属 worktree，源仓库保持不变。",
-            "verification_commands": [
-                f"test -f {target_name} && grep -Fx '{target_content}' {target_name}"
-            ],
+            "verification_commands": _verification_commands(target_name, target_content),
         })
         if created.status_code != 201:
             raise RuntimeError(f"创建任务失败：{created.status_code} {created.text}")

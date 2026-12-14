@@ -627,6 +627,8 @@ def call_tool(
     if SessionLocal is None:
         raise ToolError("受沙箱限制的 MCP 客户端不能直接访问数据库。")
     invocation_turn_id = turn_id or TURN_ID
+    if name in {"create_task", "create_workflow", "request_execution"} and not invocation_turn_id:
+        raise ToolError("任务和工作流创建必须绑定到 Master Agent 对话轮次。")
     bound_project_id = project_id if project_id is not None else PROJECT_ID
     if name in {"create_task", "create_workflow", "request_execution", "start_goal", "update_goal", "cancel_goal"} and request_id is not None:
         if isinstance(request_id, bool) or not isinstance(request_id, (str, int, float)):

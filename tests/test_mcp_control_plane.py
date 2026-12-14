@@ -1,5 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
+import time
+import threading
 import sys
 from pathlib import Path
 
@@ -941,3 +944,39 @@ def test_managed_task_retry_recovers_crash_after_workspace_ready_before_queue(mo
         assert retried["id"] == task_id
     finally:
         engine.dispose()
+
+
+def test_concurrent_duplicate_workspace_provisioning_is_serialized(monkeypatch, tmp_path):
+    monkeypatch.setenv("AI_WORK_OS_STORAGE", str(tmp_path / "storage"))
+    active = 0
+    max_active = 0
+    state_lock = threading.Lock()
+
+    def fake_provision(task_id, repository_id, *, allow_preparing=False, queue_on_ready=True):
+        nonlocal active, max_active
+        with state_lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            time.sleep(0.05)
+            return {"task_id": task_id, "repository_id": repository_id, "status": "ready"}
+        finally:
+            with state_lock:
+                active -= 1
+
+    monkeypatch.setattr(workspaces, "_provision_task_workspace_locked", fake_provision)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(
+                workspaces.provision_task_workspace,
+                "duplicate-task", "repository",
+                allow_preparing=True, queue_on_ready=False,
+            )
+            for _ in range(2)
+        ]
+        results = [future.result(timeout=5) for future in futures]
+
+    assert results == [
+        {"task_id": "duplicate-task", "repository_id": "repository", "status": "ready"},
+    ] * 2
+    assert max_active == 1

@@ -463,7 +463,7 @@ Do not create tasks, request execution, approve anything, or use shell/file-edit
         print("PASS: Phase 12.5 real MCP -> managed workspace -> Chat approval -> Worker -> Chat evidence -> Master summary")
         print(f"master_turns=2 session_continuity=true session_id={first_session_id}")
         print(f"task_status={final_task_status} verification={final_verification} workspace_status=ready")
-        print(f"approval_workspace=task-specific source_repository_unchanged=true")
+        print(f"approval_workspace=task-specific source_repository_unchanged=true approval_surface=Chat")
         print(f"workspace_branch={final_branch} task_changes=?? {filename}")
         print("sandbox=master:bubblewrap worker:bubblewrap")
         print(f"master_tools_first={','.join(sorted(called_first))}")

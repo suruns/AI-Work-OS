@@ -14,7 +14,7 @@ from ai_work_os.api import app
 from ai_work_os import api as api_module
 from ai_work_os import worker
 from ai_work_os.db import SessionLocal
-from ai_work_os.models import AgentTurnEvent, Conversation, ExecutionApproval, MasterRun, Project, Task, TaskEvent, Workflow, utcnow
+from ai_work_os.models import AgentTurnEvent, Conversation, ConversationTask, ExecutionApproval, MasterRun, Project, Task, TaskEvent, Workflow, utcnow
 
 client = TestClient(app)
 
@@ -24,6 +24,73 @@ def utc_timestamp(value):
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.timestamp()
+
+
+
+def test_conversation_tasks_endpoint_is_scoped_to_explicit_conversation_links(tmp_path):
+    project = client.post("/projects", json={
+        "name": "Conversation task scope", "slug": f"conversation-task-{uuid4().hex[:8]}",
+        "workspace_path": str(tmp_path),
+    }).json()
+    other_project = client.post("/projects", json={
+        "name": "Other conversation project", "slug": f"other-conversation-{uuid4().hex[:8]}",
+        "workspace_path": str(tmp_path),
+    }).json()
+    first = client.post("/conversations", json={
+        "project_id": project["id"], "title": "First conversation",
+    }).json()
+    second = client.post("/conversations", json={
+        "project_id": project["id"], "title": "Second conversation",
+    }).json()
+    foreign = client.post("/conversations", json={
+        "project_id": other_project["id"], "title": "Foreign conversation",
+    }).json()
+
+    task_ids = []
+    with SessionLocal() as db:
+        for title, project_id in (
+            ("First task", project["id"]),
+            ("Second task", project["id"]),
+            ("Foreign task", other_project["id"]),
+        ):
+            task = Task(
+                project_id=project_id, title=title, prompt=f"Prompt for {title}",
+                workspace_path=str(tmp_path), status="queued", permission_mode="configured",
+                requires_approval=True, acceptance_criteria="只修改目标文件",
+                verification_commands=["python -m pytest -q"],
+                verification_status="pending",
+            )
+            db.add(task)
+            db.flush()
+            task_ids.append(task.id)
+        db.add_all([
+            ConversationTask(conversation_id=first["id"], task_id=task_ids[0]),
+            ConversationTask(conversation_id=second["id"], task_id=task_ids[1]),
+            ConversationTask(conversation_id=foreign["id"], task_id=task_ids[2]),
+        ])
+        db.add(ExecutionApproval(
+            task_id=task_ids[0], project_id=project["id"],
+            workspace_path=str(tmp_path), scope_hash="a" * 64,
+            status="pending", expires_at=utcnow() + timedelta(hours=1),
+        ))
+        db.commit()
+
+    response = client.get(f"/conversations/{first['id']}/tasks")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["conversation_id"] == first["id"]
+    assert [item["id"] for item in payload["tasks"]] == [task_ids[0]]
+    task = payload["tasks"][0]
+    assert task["prompt"] == "Prompt for First task"
+    assert task["acceptance_criteria"] == "只修改目标文件"
+    assert task["verification_commands"] == ["python -m pytest -q"]
+    assert task["approval"]["status"] == "pending"
+    assert task["workspace"]["status"] == "not_managed"
+
+    assert client.get(f"/conversations/{second['id']}/tasks").json()["tasks"][0]["id"] == task_ids[1]
+    assert client.get(f"/conversations/{foreign['id']}/tasks").json()["tasks"][0]["id"] == task_ids[2]
+    assert client.get(f"/conversations/{uuid4()}/tasks").status_code == 404
+
 
 
 def test_health():

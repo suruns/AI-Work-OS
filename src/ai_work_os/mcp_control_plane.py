@@ -418,8 +418,10 @@ def _call_managed_task_tool(
                 result={pending_marker: True, "task_id": task.id, "repository_id": repository_id},
             ))
             turn = db.get(AgentTurn, invocation_turn_id)
+            if turn is None:
+                raise ToolError("任务必须关联到有效的 Master Agent 对话轮次。")
+            _link_conversation_task(db, turn, task.id)
             if turn is not None:
-                _link_conversation_task(db, turn, task.id)
                 active_run = db.scalar(select(MasterRun).where(
                     MasterRun.conversation_id == turn.conversation_id,
                     MasterRun.active_key == turn.conversation_id,
@@ -903,6 +905,8 @@ def call_tool(
                 value = _create_task(db, project, args) if name == "create_task" else _create_workflow(db, project, args)
             if invocation_turn_id:
                 turn = db.get(AgentTurn, invocation_turn_id)
+                if turn is None:
+                    raise ToolError("任务必须关联到有效的 Master Agent 对话轮次。")
                 if turn is not None:
                     linked_task_ids = (
                         [value["id"]] if name in {"create_task", "request_execution"}

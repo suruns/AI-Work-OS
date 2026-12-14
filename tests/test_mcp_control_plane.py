@@ -129,6 +129,13 @@ def test_master_agent_create_task_uses_default_repository_worktree_and_is_idempo
             assert Path(workspace.workspace_path, "README.md").read_text() == "master workspace fixture\n"
             assert db.query(Task).filter_by(project_id=project_id).count() == 1
             assert db.query(TaskWorkspace).filter_by(task_id=task.id).count() == 1
+            turn = db.scalar(select(AgentTurn))
+            association = db.scalar(select(ConversationTask).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+                ConversationTask.task_id == task.id,
+            ))
+            assert association is not None
+            assert db.query(ConversationTask).count() == 1
             assert db.query(MCPToolInvocation).filter_by(request_id="s:managed-task-once").one().result["id"] == task.id
         assert (source / "README.md").read_text() == "master workspace fixture\n"
     finally:

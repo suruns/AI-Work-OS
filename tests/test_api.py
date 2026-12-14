@@ -10,11 +10,15 @@ from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta, timezone
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from ai_work_os import db as db_module
+from ai_work_os.db import Base
 from ai_work_os.api import app
 from ai_work_os import api as api_module
 from ai_work_os import worker
 from ai_work_os.db import SessionLocal
-from ai_work_os.models import AgentTurnEvent, Conversation, ConversationTask, ExecutionApproval, MasterRun, Project, Task, TaskEvent, Workflow, utcnow
+from ai_work_os.models import AgentTurnEvent, Conversation, ConversationTask, ExecutionApproval, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, utcnow
 
 client = TestClient(app)
 
@@ -90,6 +94,64 @@ def test_conversation_tasks_endpoint_is_scoped_to_explicit_conversation_links(tm
     assert client.get(f"/conversations/{second['id']}/tasks").json()["tasks"][0]["id"] == task_ids[1]
     assert client.get(f"/conversations/{foreign['id']}/tasks").json()["tasks"][0]["id"] == task_ids[2]
     assert client.get(f"/conversations/{uuid4()}/tasks").status_code == 404
+
+
+
+
+def test_schema_migration_backfills_master_run_and_workflow_tasks(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'legacy-conversations.db'}")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as db:
+            project = Project(
+                name="Legacy link project", slug=f"legacy-link-{uuid4().hex[:8]}",
+                workspace_path=str(tmp_path),
+            )
+            db.add(project)
+            db.flush()
+            conversation = Conversation(project_id=project.id, title="Legacy goal")
+            db.add(conversation)
+            db.flush()
+            run = MasterRun(
+                conversation_id=conversation.id, project_id=project.id,
+                goal="历史目标任务回填",
+            )
+            db.add(run)
+            db.flush()
+            direct_task = Task(
+                project_id=project.id, title="Legacy direct task", prompt="old goal task",
+                workspace_path=str(tmp_path),
+            )
+            workflow = Workflow(project_id=project.id, title="Legacy workflow")
+            db.add_all([direct_task, workflow])
+            db.flush()
+            workflow_task = Task(
+                project_id=project.id, workflow_id=workflow.id,
+                title="Legacy workflow task", prompt="old workflow task",
+                workspace_path=str(tmp_path),
+            )
+            db.add(workflow_task)
+            db.flush()
+            db.add_all([
+                MasterRunTask(master_run_id=run.id, task_id=direct_task.id, required=True),
+                MasterRunWorkflow(master_run_id=run.id, workflow_id=workflow.id),
+            ])
+            db.commit()
+            conversation_id = conversation.id
+            task_ids = {direct_task.id, workflow_task.id}
+
+        ConversationTask.__table__.drop(engine)
+        ConversationTask.__table__.create(engine)
+        monkeypatch.setattr(db_module, "engine", engine)
+        db_module.ensure_schema_compatibility()
+
+        with Session(engine) as db:
+            links = list(db.scalars(select(ConversationTask).where(
+                ConversationTask.conversation_id == conversation_id,
+            )))
+            assert {link.task_id for link in links} == task_ids
+    finally:
+        engine.dispose()
 
 
 

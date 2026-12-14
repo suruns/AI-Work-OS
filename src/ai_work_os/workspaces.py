@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import fcntl
+import hashlib
 import os
 import shutil
 import socket
@@ -192,7 +194,43 @@ def _verify_worktree(record: TaskWorkspace, repository: Repository, *, require_b
     )
 
 
+@contextmanager
+def _task_workspace_provisioning_lock(task_id: str):
+    """Serialize all provisioning attempts for one task before its DB intent is created."""
+    lock_root = _worktree_root() / ".locks"
+    _reject_symlink_components(lock_root)
+    lock_root.mkdir(mode=0o700, exist_ok=True)
+    _reject_symlink_components(lock_root)
+    lock_name = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+    lock_path = lock_root / f"task-{lock_name}.lock"
+    _reject_symlink_components(lock_path)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    acquired = False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        acquired = True
+        yield
+    finally:
+        if acquired:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def provision_task_workspace(
+    task_id: str, repository_id: str, *,
+    allow_preparing: bool = False, queue_on_ready: bool = True,
+) -> dict:
+    # The repository lock below protects Git operations across tasks. This task lock
+    # must be acquired earlier so duplicate deliveries cannot race to insert the
+    # unique TaskWorkspace row and incorrectly block the winning provisioner.
+    with _task_workspace_provisioning_lock(task_id):
+        return _provision_task_workspace_locked(
+            task_id, repository_id,
+            allow_preparing=allow_preparing, queue_on_ready=queue_on_ready,
+        )
+
+
+def _provision_task_workspace_locked(
     task_id: str, repository_id: str, *,
     allow_preparing: bool = False, queue_on_ready: bool = True,
 ) -> dict:

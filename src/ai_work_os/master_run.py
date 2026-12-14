@@ -334,7 +334,7 @@ def cancel_run(
             task = db.get(Task, task_id)
             if task is None or task.project_id != project_id:
                 continue
-            if task.status == "queued":
+            if task.status in {"queued", "preparing_workspace"}:
                 task.status = "cancelled"
                 task.cancel_requested = True
                 task.finished_at = timestamp

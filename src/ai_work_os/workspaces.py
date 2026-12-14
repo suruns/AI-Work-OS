@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import fcntl
+import hashlib
 import os
 import shutil
 import socket
@@ -192,7 +194,46 @@ def _verify_worktree(record: TaskWorkspace, repository: Repository, *, require_b
     )
 
 
-def provision_task_workspace(task_id: str, repository_id: str) -> dict:
+@contextmanager
+def _task_workspace_provisioning_lock(task_id: str):
+    """Serialize all provisioning attempts for one task before its DB intent is created."""
+    lock_root = _worktree_root() / ".locks"
+    _reject_symlink_components(lock_root)
+    lock_root.mkdir(mode=0o700, exist_ok=True)
+    _reject_symlink_components(lock_root)
+    lock_name = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+    lock_path = lock_root / f"task-{lock_name}.lock"
+    _reject_symlink_components(lock_path)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    acquired = False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        acquired = True
+        yield
+    finally:
+        if acquired:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def provision_task_workspace(
+    task_id: str, repository_id: str, *,
+    allow_preparing: bool = False, queue_on_ready: bool = True,
+) -> dict:
+    # The repository lock below protects Git operations across tasks. This task lock
+    # must be acquired earlier so duplicate deliveries cannot race to insert the
+    # unique TaskWorkspace row and incorrectly block the winning provisioner.
+    with _task_workspace_provisioning_lock(task_id):
+        return _provision_task_workspace_locked(
+            task_id, repository_id,
+            allow_preparing=allow_preparing, queue_on_ready=queue_on_ready,
+        )
+
+
+def _provision_task_workspace_locked(
+    task_id: str, repository_id: str, *,
+    allow_preparing: bool = False, queue_on_ready: bool = True,
+) -> dict:
     with SessionLocal() as db:
         task = db.get(Task, task_id)
         repository = db.get(Repository, repository_id)
@@ -239,14 +280,15 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
                 raise HTTPException(status_code=409, detail="工作区处于不可自动恢复状态，请先人工检查。")
             record_id = existing.id
         else:
-            if task.status != "queued":
-                raise HTTPException(status_code=409, detail="只有尚未执行的排队任务可以创建隔离工作区。")
-            changed = db.execute(
-                update(Task).where(Task.id == task_id, Task.status == "queued")
-                .values(status="preparing_workspace")
-            ).rowcount
-            if changed != 1:
-                raise HTTPException(status_code=409, detail="任务状态已变化，请刷新后重试。")
+            if task.status == "queued":
+                changed = db.execute(
+                    update(Task).where(Task.id == task_id, Task.status == "queued")
+                    .values(status="preparing_workspace")
+                ).rowcount
+                if changed != 1:
+                    raise HTTPException(status_code=409, detail="任务状态已变化，请刷新后重试。")
+            elif not (allow_preparing and task.status == "preparing_workspace"):
+                raise HTTPException(status_code=409, detail="只有尚未执行或由 Master Agent 持有准备锁的任务可以创建隔离工作区。")
             record_id = str(uuid4())
             try:
                 observed = _verify_registered_repository(repository)
@@ -320,7 +362,8 @@ def provision_task_workspace(task_id: str, repository_id: str) -> dict:
             record.ready_at = datetime.now(timezone.utc)
             record.updated_at = record.ready_at
             task.workspace_path = str(target)
-            task.status = "queued"
+            if queue_on_ready:
+                task.status = "queued"
             task.blocked_reason = None
             db.add(TaskEvent(task_id=task.id, event_type="workspace.ready", payload={
                 "workspace_id": record.id, "operation_id": record.operation_id,

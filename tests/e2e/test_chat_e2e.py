@@ -116,8 +116,10 @@ def test_chat_displays_scoped_tasks_and_approves_or_rejects_in_conversation(dash
     project = project_response.json()
     page.locator("#project-context").select_option(project["id"])
     page.locator("#new-conversation").click()
+    page.wait_for_function("Boolean(activeConversationId)", timeout=10_000)
     page.locator("#conversation-title").filter(has_text="新对话").wait_for(timeout=10_000)
     conversation_id = page.evaluate("activeConversationId")
+    assert conversation_id
 
     engine = create_engine(f"sqlite:///{dashboard['db_path']}")
     try:

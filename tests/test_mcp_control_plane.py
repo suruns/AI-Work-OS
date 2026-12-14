@@ -255,6 +255,11 @@ def test_master_agent_request_execution_approval_binds_managed_workspace(monkeyp
             assert approval.workspace_path != str(tmp_path)
             assert result["approval_status"] == "pending"
             assert approval.status == "pending"
+            turn = db.scalar(select(AgentTurn))
+            assert db.scalar(select(ConversationTask.id).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+                ConversationTask.task_id == task.id,
+            )) is not None
     finally:
         engine.dispose()
 
@@ -708,6 +713,14 @@ def test_request_execution_creates_pending_approval_and_is_idempotent(monkeypatc
             )) is not None
             assert db.scalar(select(MCPToolInvocation).where(
                 MCPToolInvocation.request_id == "s:write-request-1"
+            )) is not None
+            turn = db.scalar(select(AgentTurn))
+            assert db.scalar(select(ConversationTask.id).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+                ConversationTask.task_id == task.id,
+            )) is not None
+            assert db.scalar(select(ConversationTask.id).where(
+                ConversationTask.task_id == task.id,
             )) is not None
     finally:
         engine.dispose()

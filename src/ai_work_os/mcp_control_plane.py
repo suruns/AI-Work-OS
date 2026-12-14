@@ -19,7 +19,7 @@ from sqlalchemy import func, select, update
 BROKER_SOCKET = os.getenv("AI_WORK_OS_MCP_BROKER_SOCKET", "").strip()
 if not BROKER_SOCKET:
     from .db import Base, SessionLocal, engine, ensure_schema_compatibility
-    from .models import AgentTurn, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, MCPToolInvocation, ExecutionApproval, utcnow
+    from .models import AgentTurn, Conversation, ConversationTask, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, MCPToolInvocation, ExecutionApproval, utcnow
     from .execution_approval import DEFAULT_TTL_HOURS, execution_workspace_path, task_scope_hash
     # Register repository/worktree tables before this MCP process initializes its DB schema.
     from . import workspaces as _workspaces
@@ -65,6 +65,27 @@ def _task_summary(task: Task) -> dict[str, Any]:
         "finished_at": task.finished_at.isoformat() if task.finished_at else None,
         "error_summary": task.error_summary,
     }
+
+
+
+def _link_conversation_task(db, turn: AgentTurn, task_id: str) -> None:
+    conversation = db.get(Conversation, turn.conversation_id)
+    task = db.get(Task, task_id)
+    if (
+        conversation is None or task is None
+        or conversation.project_id is None
+        or conversation.project_id != task.project_id
+    ):
+        raise ToolError("任务无法安全关联到当前对话。")
+    existing = db.scalar(select(ConversationTask.id).where(
+        ConversationTask.conversation_id == conversation.id,
+        ConversationTask.task_id == task.id,
+    ))
+    if existing is None:
+        db.add(ConversationTask(
+            conversation_id=conversation.id,
+            task_id=task.id,
+        ))
 
 
 def _workflow_summary(db, workflow: Workflow) -> dict[str, Any]:
@@ -882,6 +903,13 @@ def call_tool(
             if invocation_turn_id:
                 turn = db.get(AgentTurn, invocation_turn_id)
                 if turn is not None:
+                    linked_task_ids = (
+                        [value["id"]] if name in {"create_task", "request_execution"}
+                        else [item["id"] for item in value.get("tasks", [])]
+                        if name == "create_workflow" else []
+                    )
+                    for linked_task_id in linked_task_ids:
+                        _link_conversation_task(db, turn, linked_task_id)
                     active_run = db.scalar(select(MasterRun).where(
                         MasterRun.conversation_id == turn.conversation_id,
                         MasterRun.active_key == turn.conversation_id,

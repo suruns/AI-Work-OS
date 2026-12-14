@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 from ai_work_os import mcp_control_plane as mcp
 from ai_work_os import workspaces  # register TaskWorkspace metadata before isolated DB creation
 from ai_work_os.db import Base
-from ai_work_os.models import (AgentTurn, Conversation, ConversationMessage, ExecutionApproval, MCPToolInvocation, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow)
+from ai_work_os.models import (AgentTurn, Conversation, ConversationMessage, ConversationTask, ExecutionApproval, MCPToolInvocation, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow)
 
 
 def isolated(monkeypatch, tmp_path):
@@ -561,6 +561,13 @@ def test_create_task_json_rpc_retry_returns_original_result(monkeypatch, tmp_pat
             records = list(db.scalars(select(MCPToolInvocation)))
             assert len(records) == 1
             assert records[0].request_id == "s:task-call-1"
+            turn = db.scalar(select(AgentTurn))
+            association = db.scalar(select(ConversationTask).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+                ConversationTask.task_id == first_value["id"],
+            ))
+            assert association is not None
+            assert len(list(db.scalars(select(ConversationTask)))) == 1
     finally:
         engine.dispose()
 
@@ -590,6 +597,14 @@ def test_create_workflow_json_rpc_retry_is_atomic_and_idempotent(monkeypatch, tm
             assert len(list(db.scalars(select(Workflow).where(Workflow.project_id == project_id)))) == 1
             assert len(list(db.scalars(select(Task).where(Task.project_id == project_id)))) == 2
             assert len(list(db.scalars(select(MCPToolInvocation)))) == 1
+            turn = db.scalar(select(AgentTurn))
+            associations = list(db.scalars(select(ConversationTask).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+            )))
+            assert {item.task_id for item in associations} == {
+                task["id"] for task in first_value["tasks"]
+            }
+            assert len(associations) == 2
     finally:
         engine.dispose()
 

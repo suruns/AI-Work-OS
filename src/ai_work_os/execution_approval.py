@@ -15,6 +15,8 @@ from sqlalchemy.exc import IntegrityError
 
 from .db import SessionLocal
 from .models import ExecutionApproval, Project, Task, TaskEvent, utcnow
+from .repositories import ProjectRepository, Repository
+from .workspaces import TaskWorkspace
 
 def require_local_control_plane(request: Request) -> None:
     client_host = request.client.host if request.client else ""
@@ -177,6 +179,47 @@ def task_scope_hash(task: Task) -> str:
 
 
 
+def execution_workspace_path(db, task: Task, project: Project | None = None) -> str | None:
+    """Return the authorized workspace path, or None when its binding is unsafe.
+
+    Legacy tasks may use the project directory only when no managed workspace
+    record exists. Once a TaskWorkspace record exists, it must be a ready,
+    task-owned workspace bound to the same active, still-linked repository.
+    """
+    project = project or (db.get(Project, task.project_id) if task.project_id else None)
+    if project is None or project.status != "active" or not task.project_id:
+        return None
+    task_path = str(Path(task.workspace_path).expanduser().resolve(strict=False))
+    project_path = str(Path(project.workspace_path).expanduser().resolve(strict=False))
+    managed = db.scalar(select(TaskWorkspace).where(TaskWorkspace.task_id == task.id))
+    if managed is None:
+        return task_path if task_path == project_path else None
+    if (
+        managed.status != "ready"
+        or managed.task_id != task.id
+        or managed.owner_task_id != task.id
+        or str(Path(managed.workspace_path).expanduser().resolve(strict=False)) != task_path
+        or task_path == project_path
+    ):
+        return None
+    repository = db.get(Repository, managed.repository_id)
+    if (
+        repository is None
+        or repository.status != "active"
+        or managed.execution_host_id != repository.execution_host_id
+        or str(Path(managed.common_dir).expanduser().resolve(strict=False))
+            != str(Path(repository.git_common_dir).expanduser().resolve(strict=False))
+        or managed.common_dev != repository.common_dev
+        or managed.common_ino != repository.common_ino
+    ):
+        return None
+    linked = db.scalar(select(ProjectRepository.id).where(
+        ProjectRepository.project_id == task.project_id,
+        ProjectRepository.repository_id == repository.id,
+    ))
+    return task_path if linked is not None else None
+
+
 def expire_approval_if_needed(db, task: Task, at=None) -> bool:
     """Persist the expiry transition and audit event while a queued task is examined."""
     if task.status != "queued":
@@ -215,32 +258,27 @@ def approval_is_valid(db, task: Task) -> bool:
     project = db.scalar(select(Project).where(Project.id == task.project_id).with_for_update()) if task.project_id else None
     if project is None or project.status != "active":
         return False
-    task_workspace = str(Path(task.workspace_path).expanduser().resolve(strict=False))
-    project_workspace = str(Path(project.workspace_path).expanduser().resolve(strict=False))
+    authorized_workspace = execution_workspace_path(db, task, project)
     return (
         expires > utcnow()
+        and authorized_workspace is not None
         and approval.scope_hash == task_scope_hash(task)
         and approval.project_id == task.project_id
-        and task_workspace == project_workspace
-        and approval.workspace_path == project_workspace
+        and approval.workspace_path == authorized_workspace
     )
 
 
 def _payload(db, approval: ExecutionApproval) -> dict:
     task, project = db.get(Task, approval.task_id), db.get(Project, approval.project_id)
-    task_workspace = (
-        str(Path(task.workspace_path).expanduser().resolve(strict=False))
-        if task is not None else None
-    )
-    project_workspace = (
-        str(Path(project.workspace_path).expanduser().resolve(strict=False))
-        if project is not None else None
+    authorized_workspace = (
+        execution_workspace_path(db, task, project)
+        if task is not None and project is not None else None
     )
     can_resubmit = bool(
         task is not None and task.status == "queued"
         and task.permission_mode == "configured"
         and project is not None and project.status == "active"
-        and task_workspace == project_workspace
+        and authorized_workspace is not None
     )
     effective_status = approval.status
     expires = approval.expires_at
@@ -275,10 +313,8 @@ def _payload(db, approval: ExecutionApproval) -> dict:
             and expires > utcnow()
             and approval.scope_hash == task_scope_hash(task)
             and approval.project_id == task.project_id
-            and str(Path(task.workspace_path).expanduser().resolve(strict=False))
-                == str(Path(project.workspace_path).expanduser().resolve(strict=False))
-            and approval.workspace_path
-                == str(Path(project.workspace_path).expanduser().resolve(strict=False))
+            and authorized_workspace is not None
+            and approval.workspace_path == authorized_workspace
         ),
     }
 
@@ -301,10 +337,9 @@ def request_execution_approval(task_id: str) -> dict:
         project = db.scalar(select(Project).where(Project.id == task.project_id).with_for_update())
         if project is None or project.status != "active":
             raise HTTPException(status_code=409, detail="项目不存在或已归档")
-        workspace = str(Path(task.workspace_path).expanduser().resolve(strict=False))
-        project_workspace = str(Path(project.workspace_path).expanduser().resolve(strict=False))
-        if workspace != project_workspace:
-            raise HTTPException(status_code=409, detail="任务工作区与项目工作区不一致")
+        workspace = execution_workspace_path(db, task, project)
+        if workspace is None:
+            raise HTTPException(status_code=409, detail="任务工作区未通过隔离工作区身份校验")
 
         scope_hash = task_scope_hash(task)
         now = utcnow()
@@ -429,15 +464,13 @@ def _decide(approval_id: str, decision: str, note: str | None = None) -> dict:
         if task is None or task.status != "queued" or not task.requires_approval:
             raise HTTPException(status_code=409, detail="任务已不处于可审批状态")
         project = db.scalar(select(Project).where(Project.id == approval.project_id).with_for_update())
-        project_workspace = str(Path(project.workspace_path).expanduser().resolve(strict=False)) if project else ""
-        task_workspace = str(Path(task.workspace_path).expanduser().resolve(strict=False))
+        authorized_workspace = execution_workspace_path(db, task, project) if project else None
         if (
             approval.scope_hash != task_scope_hash(task)
             or approval.project_id != task.project_id
             or project is None
-            or project.status != "active"
-            or project_workspace != task_workspace
-            or approval.workspace_path != project_workspace
+            or authorized_workspace is None
+            or approval.workspace_path != authorized_workspace
         ):
             approval.status, approval.decided_at = "revoked", now
             db.add(TaskEvent(task_id=task.id, event_type="execution.approval_scope_mismatch", payload={"approval_id": approval.id}))

@@ -20,7 +20,7 @@ BROKER_SOCKET = os.getenv("AI_WORK_OS_MCP_BROKER_SOCKET", "").strip()
 if not BROKER_SOCKET:
     from .db import Base, SessionLocal, engine, ensure_schema_compatibility
     from .models import AgentTurn, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, MCPToolInvocation, ExecutionApproval, utcnow
-    from .execution_approval import DEFAULT_TTL_HOURS, task_scope_hash
+    from .execution_approval import DEFAULT_TTL_HOURS, execution_workspace_path, task_scope_hash
     # Register repository/worktree tables before this MCP process initializes its DB schema.
     from . import workspaces as _workspaces
     Base.metadata.create_all(bind=engine)
@@ -30,6 +30,7 @@ else:
     SessionLocal = None
     Project = Task = TaskEvent = Workflow = WorkflowTaskDependency = ExecutionApproval = utcnow = None
     task_scope_hash = None
+    execution_workspace_path = None
     AgentTurn = MasterRun = MasterRunTask = MasterRunWorkflow = None
 
 PROJECT_ID = os.getenv("AI_WORK_OS_MCP_PROJECT_ID", "").strip()
@@ -525,6 +526,16 @@ def _call_managed_task_tool(
             return value
         if task.status != "preparing_workspace":
             raise ToolError("任务已离开工作区准备状态，未自动恢复执行。")
+        if name == "request_execution" and execution_workspace_path(db, task) is None:
+            task.status = "blocked"
+            task.blocked_reason = "隔离工作区身份校验失败；未创建执行审批。"
+            value = {**_task_summary(task), "error": "隔离工作区身份校验失败；任务已阻止执行。"}
+            receipt.result = value
+            db.add(TaskEvent(task_id=task.id, event_type="workspace.approval_binding_rejected", payload={
+                "reason": "managed_workspace_identity_mismatch",
+            }))
+            db.commit()
+            return value
         changed = db.execute(update(Task).where(
             Task.id == task.id, Task.status == "preparing_workspace", Task.cancel_requested == 0,
         ).values(status="queued", blocked_reason=None)).rowcount

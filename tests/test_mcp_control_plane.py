@@ -1,12 +1,17 @@
+from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
+import threading
+import time
 import sys
+from pathlib import Path
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ai_work_os import mcp_control_plane as mcp
+from ai_work_os import workspaces  # register TaskWorkspace metadata before isolated DB creation
 from ai_work_os.db import Base
 from ai_work_os.models import (AgentTurn, Conversation, ConversationMessage, ExecutionApproval, MCPToolInvocation, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow)
 
@@ -62,6 +67,189 @@ def test_tool_schemas_do_not_accept_project_or_workspace_authority():
         assert "workspace_path" not in schema["properties"]
     assert "create_task" in tools
     assert "create_workflow" in tools
+
+
+
+def _attach_default_repository(factory, project_id, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from ai_work_os import workspaces
+    from ai_work_os.repositories import ProjectRepository, Repository, inspect_repository
+
+    monkeypatch.setenv("AI_WORK_OS_STORAGE", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_WORK_OS_WORKTREE_ROOT", str(tmp_path / "storage" / "worktrees"))
+    source = tmp_path / "source"
+    source.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(source)], check=True, capture_output=True)
+    (source / "README.md").write_text("master workspace fixture\n", encoding="utf-8")
+    env = {
+        **os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "AI Work OS Tests", "GIT_AUTHOR_EMAIL": "tests@example.invalid",
+        "GIT_COMMITTER_NAME": "AI Work OS Tests", "GIT_COMMITTER_EMAIL": "tests@example.invalid",
+    }
+    subprocess.run(["git", "-C", str(source), "add", "README.md"], check=True, capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(source), "commit", "-m", "initial"], check=True, capture_output=True, env=env)
+    observed = inspect_repository(str(source))
+    repository = Repository(
+        name="default fixture", canonical_path=observed["canonical_path"],
+        git_common_dir=observed["git_common_dir"], common_dev=observed["common_dev"],
+        common_ino=observed["common_ino"], root_dev=observed["root_dev"],
+        root_ino=observed["root_ino"], execution_host_id=observed["execution_host_id"],
+        default_branch=observed["default_branch"],
+        default_branch_source=observed["default_branch_source"],
+        current_branch=observed["current_branch"], current_head=observed["current_head"],
+        status="active", last_verified_at=datetime.now(timezone.utc),
+    )
+    with factory() as db:
+        db.add(repository)
+        db.flush()
+        db.add(ProjectRepository(project_id=project_id, repository_id=repository.id, is_default=True))
+        db.commit()
+        repository_id = repository.id
+    monkeypatch.setattr(workspaces, "SessionLocal", factory)
+    return repository_id, source
+
+
+def test_master_agent_create_task_uses_default_repository_worktree_and_is_idempotent(monkeypatch, tmp_path):
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        repository_id, source = _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        args = {"title": "Inspect isolated repo", "prompt": "Read README.md"}
+        first = mcp.call_tool("create_task", args, request_id="managed-task-once")
+        retry = mcp.call_tool("create_task", args, request_id="managed-task-once")
+        assert first == retry
+        with factory() as db:
+            task = db.get(Task, first["id"])
+            workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+            assert task.status == "queued"
+            assert task.workspace_path == workspace.workspace_path
+            assert task.workspace_path != str(tmp_path)
+            assert workspace.status == "ready"
+            assert Path(workspace.workspace_path, "README.md").read_text() == "master workspace fixture\n"
+            assert db.query(Task).filter_by(project_id=project_id).count() == 1
+            assert db.query(TaskWorkspace).filter_by(task_id=task.id).count() == 1
+            assert db.query(MCPToolInvocation).filter_by(request_id="s:managed-task-once").one().result["id"] == task.id
+        assert (source / "README.md").read_text() == "master workspace fixture\n"
+    finally:
+        engine.dispose()
+
+
+
+
+
+def test_cancellation_before_git_provisioning_returns_cancelled_not_blocked(monkeypatch, tmp_path):
+    from ai_work_os import workspaces
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        mcp.call_tool("start_goal", {"goal": "准备前取消"}, request_id="cancel-before-provision-start")
+        original = workspaces.provision_task_workspace
+
+        def cancel_before_provision(task_id, repository_id, **kwargs):
+            mcp.call_tool("cancel_goal", {}, request_id="cancel-before-provision-goal")
+            return original(task_id, repository_id, **kwargs)
+
+        monkeypatch.setattr(workspaces, "provision_task_workspace", cancel_before_provision)
+        result = mcp.call_tool("create_task", {
+            "title": "Cancelled before Git", "prompt": "Must not provision or execute",
+        }, request_id="cancel-before-provision-task")
+        assert result["status"] == "cancelled"
+        assert result["workspace_retained"] is False
+        with factory() as db:
+            task = db.get(Task, result["id"])
+            assert task.status == "cancelled"
+            assert db.query(TaskWorkspace).filter_by(task_id=task.id).count() == 0
+            assert db.query(MCPToolInvocation).filter_by(
+                request_id="s:cancel-before-provision-task"
+            ).one().result["status"] == "cancelled"
+    finally:
+        engine.dispose()
+
+
+def test_workflow_creation_rejected_when_default_repository_is_configured(monkeypatch, tmp_path):
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        try:
+            mcp.call_tool("create_workflow", {
+                "title": "Unsupported shared DAG",
+                "tasks": [{"key": "a", "title": "A", "prompt": "A"}],
+            }, request_id="managed-workflow-rejected")
+        except mcp.ToolError as exc:
+            assert "代码交接尚未实现" in str(exc)
+        else:
+            raise AssertionError("workflow creation must not bypass the configured default repository")
+        with factory() as db:
+            assert db.query(Workflow).filter_by(project_id=project_id).count() == 0
+            assert db.query(Task).filter_by(project_id=project_id).count() == 0
+            assert db.query(MCPToolInvocation).filter_by(
+                request_id="s:managed-workflow-rejected"
+            ).count() == 0
+    finally:
+        engine.dispose()
+
+
+def test_cancelling_goal_during_workspace_preparation_never_requeues_task(monkeypatch, tmp_path):
+    from ai_work_os import workspaces
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        mcp.call_tool("start_goal", {"goal": "可取消的隔离任务"}, request_id="managed-cancel-start")
+        original = workspaces.provision_task_workspace
+
+        def provision_then_cancel(task_id, repository_id, **kwargs):
+            result = original(task_id, repository_id, **kwargs)
+            cancelled = mcp.call_tool("cancel_goal", {}, request_id="managed-cancel-during-prepare")
+            assert cancelled["status"] == "cancelled"
+            return result
+
+        monkeypatch.setattr(workspaces, "provision_task_workspace", provision_then_cancel)
+        result = mcp.call_tool("create_task", {
+            "title": "Will be cancelled", "prompt": "Do not execute after cancellation",
+        }, request_id="managed-cancel-task")
+        assert result["status"] == "cancelled"
+        assert result["workspace_retained"] is True
+        with factory() as db:
+            task = db.get(Task, result["id"])
+            workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+            receipt = db.query(MCPToolInvocation).filter_by(request_id="s:managed-cancel-task").one()
+            assert task.status == "cancelled"
+            assert workspace.status == "retained"
+            assert receipt.result["status"] == "cancelled"
+            assert not db.query(TaskEvent).filter_by(
+                task_id=task.id, event_type="task.queued"
+            ).count()
+    finally:
+        engine.dispose()
+
+
+def test_master_agent_request_execution_approval_binds_managed_workspace(monkeypatch, tmp_path):
+    from ai_work_os.workspaces import TaskWorkspace
+
+    engine, factory, (project_id, _) = isolated(monkeypatch, tmp_path)
+    try:
+        _attach_default_repository(factory, project_id, tmp_path, monkeypatch)
+        result = mcp.call_tool("request_execution", {
+            "title": "Controlled change", "prompt": "Modify a file",
+        }, request_id="managed-approval-once")
+        with factory() as db:
+            task = db.get(Task, result["id"])
+            workspace = db.query(TaskWorkspace).filter_by(task_id=task.id).one()
+            approval = db.query(ExecutionApproval).filter_by(task_id=task.id).one()
+            assert task.status == "queued"
+            assert task.requires_approval
+            assert task.workspace_path == workspace.workspace_path
+            assert approval.workspace_path == workspace.workspace_path
+            assert approval.workspace_path != str(tmp_path)
+            assert result["approval_status"] == "pending"
+            assert approval.status == "pending"
+    finally:
+        engine.dispose()
 
 
 def test_task_creation_is_project_bound_plan_only_and_only_queues(monkeypatch, tmp_path):
@@ -593,3 +781,38 @@ def test_workflow_and_dag_tasks_are_linked_to_active_goal(monkeypatch, tmp_path)
             assert verify.verification_commands == ["python -m pytest -q"]
     finally:
         engine.dispose()
+
+def test_concurrent_duplicate_workspace_provisioning_is_serialized(monkeypatch, tmp_path):
+    monkeypatch.setenv("AI_WORK_OS_STORAGE", str(tmp_path / "storage"))
+    active = 0
+    max_active = 0
+    state_lock = threading.Lock()
+
+    def fake_provision(task_id, repository_id, *, allow_preparing=False, queue_on_ready=True):
+        nonlocal active, max_active
+        with state_lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            time.sleep(0.05)
+            return {"task_id": task_id, "repository_id": repository_id, "status": "ready"}
+        finally:
+            with state_lock:
+                active -= 1
+
+    monkeypatch.setattr(workspaces, "_provision_task_workspace_locked", fake_provision)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(
+                workspaces.provision_task_workspace,
+                "duplicate-task", "repository",
+                allow_preparing=True, queue_on_ready=False,
+            )
+            for _ in range(2)
+        ]
+        results = [future.result(timeout=5) for future in futures]
+
+    assert results == [
+        {"task_id": "duplicate-task", "repository_id": "repository", "status": "ready"},
+    ] * 2
+    assert max_active == 1

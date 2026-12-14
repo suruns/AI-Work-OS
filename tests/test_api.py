@@ -858,10 +858,13 @@ def test_bubblewrap_workspace_snapshot_passes_task_context_to_every_git_call(tmp
     task_dir = tmp_path / "task-artifacts"
     task_dir.mkdir()
     task_id = "snapshot-task-123"
+    common_dir = tmp_path / "source-repository" / ".git"
+    common_dir.mkdir(parents=True)
     calls = []
 
-    async def fake_git_output(path, *args, task_dir=None, task_id=None, sandboxed=True):
-        calls.append((args, task_dir, task_id, sandboxed))
+    async def fake_git_output(path, *args, task_dir=None, task_id=None, sandboxed=True,
+                              git_common_dir=None):
+        calls.append((args, task_dir, task_id, sandboxed, git_common_dir))
         if args == ("rev-parse", "--show-toplevel"):
             return b"/workspace\n"
         return b""
@@ -870,14 +873,37 @@ def test_bubblewrap_workspace_snapshot_passes_task_context_to_every_git_call(tmp
     monkeypatch.setattr(worker, "_git_output", fake_git_output)
 
     snapshot = asyncio.run(worker.capture_workspace_snapshot(
-        workspace, task_dir=task_dir, task_id=task_id,
+        workspace, task_dir=task_dir, task_id=task_id, git_common_dir=common_dir,
     ))
 
     assert snapshot["available"] is True
     assert snapshot["repository_root"] == str(workspace.resolve())
     assert len(calls) == 3
     assert all(call[1] == task_dir and call[2] == task_id and call[3] is True for call in calls)
+    assert all(call[4] == common_dir for call in calls)
     assert calls[0][0] == ("rev-parse", "--show-toplevel")
+
+
+def test_bubblewrap_workspace_snapshot_accepts_host_worktree_root(tmp_path, monkeypatch):
+    workspace = tmp_path / "git-workspace"
+    workspace.mkdir()
+    task_dir = tmp_path / "task-artifacts"
+    task_dir.mkdir()
+
+    async def fake_git_output(path, *args, **kwargs):
+        if args == ("rev-parse", "--show-toplevel"):
+            return f"{workspace.resolve()}\n".encode()
+        return b""
+
+    monkeypatch.setattr(worker, "sandbox_mode", lambda: "bubblewrap")
+    monkeypatch.setattr(worker, "_git_output", fake_git_output)
+
+    snapshot = asyncio.run(worker.capture_workspace_snapshot(
+        workspace, task_dir=task_dir, task_id="snapshot-task",
+    ))
+
+    assert snapshot["available"] is True
+    assert snapshot["repository_root"] == str(workspace.resolve())
 
 
 def test_bubblewrap_snapshot_explains_git_metadata_outside_workspace(tmp_path, monkeypatch):
@@ -893,7 +919,7 @@ def test_bubblewrap_snapshot_explains_git_metadata_outside_workspace(tmp_path, m
 
     assert snapshot["available"] is False
     assert "selected workspace must itself be a Git repository root" in snapshot["reason"]
-    assert "parent-directory Git metadata is not mounted" in snapshot["reason"]
+    assert "verified shared Git directory" in snapshot["reason"]
 
 
 

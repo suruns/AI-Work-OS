@@ -46,7 +46,7 @@ Chat 任务卡片持续显示 queued / running / terminal 状态、verification 
 
 ## 实施进度
 
-### 已实现（等待本阶段 CI / 本机验收）
+### 已实现（本机真实验收已通过）
 
 - 新增 `ConversationTask` 持久化关联，唯一约束防止同一对话重复关联同一任务。
 - 普通 MCP 任务、`request_execution`、工作流成员任务均与当前 `AgentTurn.conversation_id` 关联；managed workspace 在首次持久化任务/幂等收据时同步建立关联，准备失败或取消后仍可在原对话追踪。
@@ -78,12 +78,21 @@ python scripts/acceptance/phase_12_5_chat_lifecycle.py
 
 脚本会自行创建并清理临时 Git 仓库、SQLite 数据库、Storage 和隔离 API 服务，不使用现有服务端口或项目目录。
 
+### 本机真实验收结果
+
+已在独立 worktree（`/tmp/awos-phase-12-5-e2e`）中使用真实 Master Agent MCP、真实 Claude CLI 和 Bubblewrap 执行上述命令并通过：
+
+- 两轮 Master Agent 回合保持同一 session（`session_continuity=true`）；第一轮工具调用包含 `request_execution`，第二轮为 `get_task,list_tasks`。
+- 浏览器在 Chat 页面完成审批；审批范围为 task-specific workspace，源仓库保持不变（`source_repository_unchanged=true`）。
+- Worker 在 Bubblewrap 中执行成功（`task_status=succeeded`、`verification=passed`、`workspace_status=ready`），只修改 task worktree，任务改动为 `?? phase-12-5-proof.txt`。
+- Chat 证据可展示任务事件、产物与 `phase-12-5-proof.txt` 的 diff；审批后 broker socket 已清理。
+
+验收过程中发现并修复：managed linked worktree 的共享 Git 元数据位于工作区之外，导致只读快照沙箱内 `git rev-parse` 失败、Chat 差异不可用。现在快照沙箱会只读挂载经数据库校验的共享 Git 目录（仅 `execution_kind=snapshot`；任务执行沙箱仍不挂载），并新增单元测试与真实 Bubblewrap 回归测试。
+
 ### 尚未完成
 
 - 最新 CI 需要完成三轮浏览器 E2E；当前结果以 GitHub Actions 实际结论为准。
-- 本机独立 worktree 验收尚未执行；需要验证真实 CLI + MCP + managed workspace + Chat 审批 + Worker 执行的全链路。
 - 还需补充刷新恢复、审批过期 / scope 变化拒绝、拒绝后 Worker 不可领取等浏览器验收场景。
-- 当前阶段未创建 PR、未合并任何分支。
 
 ## 验收门槛
 

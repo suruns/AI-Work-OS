@@ -244,6 +244,7 @@ async def terminate_process_tree(
 async def _git_output(
     workspace: Path, *args: str, task_dir: Path | None = None,
     task_id: str | None = None, sandboxed: bool = True,
+    git_common_dir: Path | None = None,
 ) -> bytes:
     git_bin = shutil.which("git", path="/usr/bin:/bin")
     if git_bin is None:
@@ -261,7 +262,7 @@ async def _git_output(
         }
         invocation = build_task_sandbox_invocation(
             task_id, command, workspace, task_dir, "plan", snapshot_env,
-            execution_kind="snapshot",
+            execution_kind="snapshot", snapshot_git_common_dir=git_common_dir,
         )
     host_env = None
     if not sandboxed and sandbox_mode() == "bubblewrap":
@@ -309,10 +310,11 @@ def _hash_path(path: Path) -> str:
 async def capture_workspace_snapshot(
     workspace: Path, exclude_paths: list[Path] | None = None, *,
     task_dir: Path | None = None, task_id: str | None = None,
+    git_common_dir: Path | None = None,
 ) -> dict:
     """Capture a Git workspace's net diff state without storing source contents."""
     try:
-        git_context = {"task_dir": task_dir, "task_id": task_id}
+        git_context = {"task_dir": task_dir, "task_id": task_id, "git_common_dir": git_common_dir}
         try:
             reported_root = Path((await _git_output(
                 workspace, "rev-parse", "--show-toplevel", **git_context
@@ -323,19 +325,19 @@ async def capture_workspace_snapshot(
                     "available": False,
                     "reason": (
                         "Git root probe failed inside the sandbox. The selected workspace "
-                        "must itself be a Git repository root with its .git metadata inside "
-                        "the workspace; parent-directory Git metadata is not mounted. "
+                        "must itself be a Git repository root, and any linked-worktree "
+                        "metadata must live in the verified shared Git directory. "
                         f"Underlying error: {exc}"
                     ),
                 }
             raise
         if sandbox_mode() == "bubblewrap":
-            if reported_root != Path("/workspace"):
+            root = workspace.resolve()
+            if reported_root not in {Path("/workspace"), root}:
                 return {
                     "available": False,
                     "reason": "Sandboxed Git snapshots require the selected workspace to be the repository root.",
                 }
-            root = workspace.resolve()
         else:
             root = reported_root
         tracked_paths = (await _git_output(
@@ -443,12 +445,14 @@ def build_task_sandbox_invocation(
     task_id: str, command: list[str], workspace: Path, task_dir: Path,
     permission_mode: str, env: dict[str, str] | None, *,
     mcp_config_path: Path | None = None, execution_kind: str,
+    snapshot_git_common_dir: Path | None = None,
 ):
     """Build one task subprocess boundary and persist non-secret policy metadata."""
     try:
         invocation = build_sandbox_invocation(
             command, workspace, task_dir, permission_mode, env,
             mcp_config_path=mcp_config_path, execution_kind=execution_kind,
+            snapshot_git_common_dir=snapshot_git_common_dir,
         )
     except Exception as exc:
         add_event(task_id, "executor.sandbox_failed", {
@@ -1083,6 +1087,11 @@ async def _execute_task(task_id: str, worker_id: str) -> None:
                 db.commit()
                 return
         workspace = Path(task.workspace_path)
+        snapshot_git_common_dir = (
+            Path(workspace_record.common_dir)
+            if workspace_record is not None and workspace_record.common_dir
+            else None
+        )
         prompt = task.prompt
         prompt = (
             "请默认使用简体中文（zh-CN）编写面向用户的说明、执行摘要和最终报告；"
@@ -1114,7 +1123,10 @@ async def _execute_task(task_id: str, worker_id: str) -> None:
     task_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = task_dir / f"stdout.attempt-{attempt_number:03d}.jsonl"
     stderr_path = task_dir / f"stderr.attempt-{attempt_number:03d}.log"
-    workspace_before = await capture_workspace_snapshot(workspace, [task_dir], task_dir=task_dir, task_id=task_id)
+    workspace_before = await capture_workspace_snapshot(
+        workspace, [task_dir], task_dir=task_dir, task_id=task_id,
+        git_common_dir=snapshot_git_common_dir,
+    )
     mcp_config_path: Path | None = None
     mcp_config_attempted = False
     exit_code, error_summary, session_id = None, None, None
@@ -1516,7 +1528,10 @@ async def _execute_task(task_id: str, worker_id: str) -> None:
     except OSError:
         pass
 
-    workspace_after = await capture_workspace_snapshot(workspace, [task_dir], task_dir=task_dir, task_id=task_id)
+    workspace_after = await capture_workspace_snapshot(
+        workspace, [task_dir], task_dir=task_dir, task_id=task_id,
+        git_common_dir=snapshot_git_common_dir,
+    )
     workspace_changes = compare_workspace_snapshots(workspace_before, workspace_after)
     workspace_report_path = task_dir / "workspace_changes.json"
     report_written = False

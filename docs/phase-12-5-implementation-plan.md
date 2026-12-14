@@ -44,6 +44,24 @@ Chat 任务卡片持续显示 queued / running / terminal 状态、verification 
 
 切换对话时清除旧任务状态；轮询期间防止重复请求和旧对话响应覆盖当前界面。审批/执行期间刷新页面后，关联任务、审批状态、日志和差异仍可从持久化 API 恢复。保留现有项目选择与对话语义。
 
+## 实施进度
+
+### 已实现（等待本阶段 CI / 本机验收）
+
+- 新增 `ConversationTask` 持久化关联，唯一约束防止同一对话重复关联同一任务。
+- 普通 MCP 任务、`request_execution`、工作流成员任务均与当前 `AgentTurn.conversation_id` 关联；managed workspace 在首次持久化任务/幂等收据时同步建立关联，准备失败或取消后仍可在原对话追踪。
+- 缺少有效 AgentTurn、对话不存在或任务项目与对话项目不匹配时 fail closed。
+- 新增 `GET /conversations/{conversation_id}/tasks`，只返回显式关联且项目范围一致的任务；包含审批、验证和 workspace 摘要。
+- Chat 增加对话任务卡片、任务范围查看、审批批准/拒绝二次确认、状态轮询、事件与产物查看、工作区文件 diff。
+- 增加 API / MCP 关联隔离与幂等测试，以及浏览器端 Chat 审批和 diff E2E 测试。
+
+### 尚未完成
+
+- 最新 CI 需要完成三轮浏览器 E2E；当前结果以 GitHub Actions 实际结论为准。
+- 本机独立 worktree 验收尚未执行；需要验证真实 CLI + MCP + managed workspace + Chat 审批 + Worker 执行的全链路。
+- 还需补充刷新恢复、审批过期 / scope 变化拒绝、拒绝后 Worker 不可领取等浏览器验收场景。
+- 当前阶段未创建 PR、未合并任何分支。
+
 ## 验收门槛
 
 1. 单元/API：ConversationTask 幂等关联、跨对话隔离、工作流成员关联、审批状态与任务状态一致性、workspace diff 路径校验。

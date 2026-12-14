@@ -54,6 +54,29 @@ Chat 任务卡片持续显示 queued / running / terminal 状态、verification 
 - 新增 `GET /conversations/{conversation_id}/tasks`，只返回显式关联且项目范围一致的任务；包含审批、验证和 workspace 摘要。
 - Chat 增加对话任务卡片、任务范围查看、审批批准/拒绝二次确认、状态轮询、事件与产物查看、工作区文件 diff。
 - 增加 API / MCP 关联隔离与幂等测试，以及浏览器端 Chat 审批和 diff E2E 测试。
+- 为既有 `MasterRunTask` 和 `MasterRunWorkflow` 关联任务增加启动时回填，避免升级后旧目标任务从 Chat 任务列表消失。
+- 新增真实端到端验收脚本 `scripts/acceptance/phase_12_5_chat_lifecycle.py`：真实 Master Agent MCP 创建托管工作区任务，浏览器在 Chat 中批准，真实 Worker + Claude CLI + Bubblewrap 执行，再从 Chat 查看事件、产物和 diff。脚本不直接调用审批 API。
+
+### 本机真实验收命令
+
+先在独立 worktree 中安装项目 E2E 依赖并准备 Chromium（如尚未安装）：
+
+```bash
+python -m pip install -e ".[dev,e2e]"
+python -m playwright install chromium
+```
+
+然后使用真实 Claude Code + Bubblewrap 运行完整 Chat 生命周期验收：
+
+```bash
+AI_WORK_OS_CLAUDE_MODEL=deepseek-flash \
+AI_WORK_OS_SANDBOX_MODE=bubblewrap \
+AI_WORK_OS_SANDBOX_NETWORK=host \
+PYTHONPATH="$PWD/src" \
+python scripts/acceptance/phase_12_5_chat_lifecycle.py
+```
+
+脚本会自行创建并清理临时 Git 仓库、SQLite 数据库、Storage 和隔离 API 服务，不使用现有服务端口或项目目录。
 
 ### 尚未完成
 

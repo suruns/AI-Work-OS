@@ -141,6 +141,7 @@ def ensure_schema_compatibility() -> None:
                     WHERE ct.conversation_id = mr.conversation_id
                       AND ct.task_id = mrt.task_id
                 )
+                ON CONFLICT (conversation_id, task_id) DO NOTHING
             """))
     if all(inspector.has_table(name) for name in (
         "conversation_tasks", "master_runs", "master_run_workflows", "workflows", "tasks",
@@ -158,4 +159,5 @@ def ensure_schema_compatibility() -> None:
                     WHERE ct.conversation_id = mr.conversation_id
                       AND ct.task_id = t.id
                 )
+                ON CONFLICT (conversation_id, task_id) DO NOTHING
             """))

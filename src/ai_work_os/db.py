@@ -123,3 +123,39 @@ def ensure_schema_compatibility() -> None:
                     "ALTER TABLE mcp_tool_invocations "
                     "ADD COLUMN arguments_hash VARCHAR(64) NOT NULL DEFAULT ''"
                 ))
+
+    # Backfill explicit conversation ownership for tasks created before
+    # ConversationTask existed but already linked through a MasterRun.
+    if all(inspector.has_table(name) for name in (
+        "conversation_tasks", "master_runs", "master_run_tasks", "tasks",
+    )):
+        with engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO conversation_tasks (conversation_id, task_id, created_at)
+                SELECT mr.conversation_id, mrt.task_id, mrt.created_at
+                FROM master_run_tasks AS mrt
+                JOIN master_runs AS mr ON mr.id = mrt.master_run_id
+                JOIN tasks AS t ON t.id = mrt.task_id AND t.project_id = mr.project_id
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM conversation_tasks AS ct
+                    WHERE ct.conversation_id = mr.conversation_id
+                      AND ct.task_id = mrt.task_id
+                )
+            """))
+    if all(inspector.has_table(name) for name in (
+        "conversation_tasks", "master_runs", "master_run_workflows", "workflows", "tasks",
+    )):
+        with engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO conversation_tasks (conversation_id, task_id, created_at)
+                SELECT mr.conversation_id, t.id, COALESCE(t.created_at, mrw.created_at)
+                FROM master_run_workflows AS mrw
+                JOIN master_runs AS mr ON mr.id = mrw.master_run_id
+                JOIN workflows AS w ON w.id = mrw.workflow_id
+                JOIN tasks AS t ON t.workflow_id = w.id AND t.project_id = mr.project_id
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM conversation_tasks AS ct
+                    WHERE ct.conversation_id = mr.conversation_id
+                      AND ct.task_id = t.id
+                )
+            """))

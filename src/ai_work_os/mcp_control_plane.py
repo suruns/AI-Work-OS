@@ -419,6 +419,7 @@ def _call_managed_task_tool(
             ))
             turn = db.get(AgentTurn, invocation_turn_id)
             if turn is not None:
+                _link_conversation_task(db, turn, task.id)
                 active_run = db.scalar(select(MasterRun).where(
                     MasterRun.conversation_id == turn.conversation_id,
                     MasterRun.active_key == turn.conversation_id,

@@ -110,7 +110,7 @@ function renderTaskEvidence(taskId){
  const eventHtml=events.slice(-40).map(e=>'<div>'+esc(when(e.occurred_at))+' · '+esc(eventZh(e.event_type)||e.event_type)+'</div>').join("");
  const artifactHtml=artifacts.map(a=>'<a href="'+esc(a.download_url)+'" target="_blank" rel="noopener">'+esc(a.name)+' ('+esc(a.size_bytes)+' B)</a>').join("");
  const fileHtml=changed.length?changed.map(path=>'<button class="task-diff-button" data-task-id="'+esc(taskId)+'" data-diff-path="'+esc(path)+'">'+esc(path)+'</button>').join(""):'<span class="muted">未报告文件变更</span>';
- return '<div class="task-evidence"><div><strong>执行事件</strong><div class="task-scope">'+(eventHtml||"暂无任务事件")+'</div></div><div><strong>日志与报告</strong><div class="task-file-list">'+(artifactHtml||'<span class="muted">暂无可下载产物</span>')+'</div></div><div><strong>工作区文件</strong><div class="task-file-list">'+fileHtml+'</div><div id="task-diff-'+esc(taskId)+'" class="task-diff"></div></div>'+(report.available===false?'<div class="muted">变更报告暂不可用：'+esc(report.reason||"尚未生成")+'</div>':"")+'</div>';
+ return '<div class="task-evidence"><button class="task-evidence-button" data-load-evidence="'+esc(taskId)+'">刷新证据</button><div><strong>执行事件</strong><div class="task-scope">'+(eventHtml||"暂无任务事件")+'</div></div><div><strong>日志与报告</strong><div class="task-file-list">'+(artifactHtml||'<span class="muted">暂无可下载产物</span>')+'</div></div><div><strong>工作区文件</strong><div class="task-file-list">'+fileHtml+'</div><div id="task-diff-'+esc(taskId)+'" class="task-diff"></div></div>'+(report.available===false?'<div class="muted">变更报告暂不可用：'+esc(report.reason||"尚未生成")+'</div>':"")+'</div>';
 }
 function renderConversationTasks(){
  const root=$("conversation-tasks");if(!root)return;
@@ -155,7 +155,7 @@ async function handleTaskBoardClick(event){
   return;
  }
  const evidenceButton=event.target.closest("[data-load-evidence]");
- if(evidenceButton){evidenceButton.disabled=true;await loadTaskEvidence(evidenceButton.dataset.loadEvidence);return}
+ if(evidenceButton){evidenceButton.disabled=true;await loadTaskEvidence(evidenceButton.dataset.loadEvidence);if(evidenceButton.isConnected)evidenceButton.disabled=false;return}
  const diffButton=event.target.closest("[data-diff-path]");
  if(diffButton){
   const taskId=diffButton.dataset.taskId,path=diffButton.dataset.diffPath,output=$("task-diff-"+taskId);diffButton.disabled=true;
@@ -176,7 +176,7 @@ async function createConversation(){setError("");try{const created=await api("/c
 $("new-conversation").addEventListener("click",createConversation);
 $("transcript").addEventListener("click",event=>{if(event.target.id==="load-older-messages")loadOlderMessages()});
 $("conversation-tasks").addEventListener("click",handleTaskBoardClick);
-$("project-context").addEventListener("change",async()=>{activeConversationId=null;activeConversation=null;messages=[];turns=[];eventRows=[];eventCursors=new Map();loadedConversationId=null;hasOlderMessages=false;renderHeader();renderTranscript();renderEvents();await loadConversations()});
+$("project-context").addEventListener("change",async()=>{activeConversationId=null;activeConversation=null;messages=[];turns=[];eventRows=[];conversationTasks=[];taskEvidence=new Map();eventCursors=new Map();loadedConversationId=null;hasOlderMessages=false;renderHeader();renderTranscript();renderConversationTasks();renderEvents();await loadConversations()});
 $("composer").addEventListener("submit",async event=>{event.preventDefault();if(!activeConversationId){await createConversation();if(!activeConversationId)return}const content=$("message-input").value.trim();if(!content)return;if(activeConversation?.status!=="active"){setError("该对话已归档，不能继续发送消息。");return}const button=$("send");button.disabled=true;setError("");try{const clientMessageId=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+"-"+Math.random().toString(16).slice(2));await api("/conversations/"+encodeURIComponent(activeConversationId)+"/messages",{method:"POST",body:JSON.stringify({content,client_message_id:clientMessageId})});$("message-input").value="";await refresh()}catch(e){setError(e.message)}finally{button.disabled=false;$("message-input").focus()}});
 $("message-input").addEventListener("keydown",event=>{if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();$("composer").requestSubmit()}});
 $("cancel-turn").addEventListener("click",async()=>{const id=$("cancel-turn").dataset.turnId;if(!id)return;$("cancel-turn").disabled=true;try{await api("/agent-turns/"+encodeURIComponent(id)+"/cancel",{method:"POST"});await refresh()}catch(e){setError(e.message)}finally{$("cancel-turn").disabled=false}});

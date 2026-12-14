@@ -104,6 +104,7 @@ def main() -> int:
         print("FAIL: set AI_WORK_OS_SANDBOX_MODE=bubblewrap")
         return 2
     os.environ.setdefault("AI_WORK_OS_SANDBOX_NETWORK", "host")
+    os.environ.setdefault("AI_WORK_OS_MASTER_MAX_TURNS", "40")
 
     with tempfile.TemporaryDirectory(prefix="awos-phase-12-5-e2e-") as temp:
         temp_path = Path(temp)

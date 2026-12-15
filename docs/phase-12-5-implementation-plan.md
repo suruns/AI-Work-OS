@@ -46,6 +46,10 @@ Chat 任务卡片持续显示 queued / running / terminal 状态、verification 
 
 ## 实施进度
 
+<details>
+
+
+
 ### 已实现（本机真实验收已通过）
 
 - 新增 `ConversationTask` 持久化关联，唯一约束防止同一对话重复关联同一任务。
@@ -80,24 +84,30 @@ python scripts/acceptance/phase_12_5_chat_lifecycle.py
 
 ### 本机真实验收结果
 
-已在独立 worktree（`/tmp/awos-phase-12-5-e2e`）中使用真实 Master Agent MCP、真实 Claude CLI 和 Bubblewrap 执行上述命令并通过：
+已在独立 worktree（`/tmp/awos-phase-12-5-hardening-cfbe6dd`，HEAD `cfbe6dd`）中使用真实 Master Agent MCP、真实 Claude CLI 和 Bubblewrap 执行完整验收并通过（`EXIT=0`）。首次运行因未设置必需的 `AI_WORK_OS_CLAUDE_MODEL` 环境变量而由前置检查退出；设置既有值 `deepseek-flash` 后通过，未修改模型配置文件，也未使用权限绕过参数。
 
 - 两轮 Master Agent 回合保持同一 session（`session_continuity=true`）；第一轮工具调用包含 `request_execution`，第二轮为 `get_task,list_tasks`。
 - 浏览器在 Chat 页面完成审批；审批范围为 task-specific workspace，源仓库保持不变（`source_repository_unchanged=true`）。
 - Worker 在 Bubblewrap 中执行成功（`task_status=succeeded`、`verification=passed`、`workspace_status=ready`），只修改 task worktree，任务改动为 `?? phase-12-5-proof.txt`。
 - Chat 证据可展示任务事件、产物与 `phase-12-5-proof.txt` 的 diff；审批后 broker socket 已清理。
 
+验收输出确认：`master_turns=2`、`session_continuity=true`；Chat 审批绑定 task-specific workspace；Worker `task_status=succeeded`、`verification=passed`、`workspace_status=ready`；Master 与 Worker 均使用 Bubblewrap；Chat 显示 `phase-12-5-proof.txt` 变更；`source_repository_unchanged=true`、`broker_socket_cleanup=passed`。独立执行 `tests/test_execution_approval.py`：32 passed。
+
 验收过程中发现并修复：managed linked worktree 的共享 Git 元数据位于工作区之外，导致只读快照沙箱内 `git rev-parse` 失败、Chat 差异不可用。现在快照沙箱会只读挂载经数据库校验的共享 Git 目录（仅 `execution_kind=snapshot`；任务执行沙箱仍不挂载），并新增单元测试与真实 Bubblewrap 回归测试。
 
 ### 尚未完成
 
-- 最新 CI 需要完成三轮浏览器 E2E；当前结果以 GitHub Actions 实际结论为准。
-- 还需补充刷新恢复、审批过期 / scope 变化拒绝、拒绝后 Worker 不可领取等浏览器验收场景。
+- 最新 head `333415f` 的 GitHub Actions Run #1438 全部通过：API / unit、Execution Approval 专项、Phase 11.6 Goal Orchestration，以及 Dashboard E2E 连续三轮。
+- 审批过期与 scope 变化不可批准、拒绝后 Worker 不可领取已由 API / 审批测试和浏览器 E2E 覆盖。
+- 新增浏览器回归测试，验证待审批、执行中、已完成三种任务状态及审批 / 验证信息在页面刷新后均从持久化数据恢复。
+
+
+</details>
 
 ## 验收门槛
 
 1. 单元/API：ConversationTask 幂等关联、跨对话隔离、工作流成员关联、审批状态与任务状态一致性、workspace diff 路径校验。
-2. 浏览器 E2E：在 Chat 页面提交真实写入请求，看到待审批卡片；通过 Chat 页面批准；看到 Worker 执行状态变化；查看事件、文件差异和最终验证结果。
+2. 浏览器 E2E：在 Chat 页面提交真实写入请求，看到待审批卡片；通过 Chat 页面批准；看到 Worker 执行状态变化；查看事件、文件差异和最终验证结果；待审批、运行中、完成状态刷新恢复。
 3. 拒绝路径：Chat 页面拒绝后 Worker 不得领取任务；过期或 scope 变化时不能批准；已运行任务不能撤销授权冒充停止。
 4. 刷新恢复：在待审批、运行中、完成后三个时点刷新页面，状态与持久化数据一致。
 5. 真实执行：使用独立临时 Git 仓库、独立 SQLite / Storage、真实 Claude CLI + Bubblewrap；验证只修改 task-specific worktree，源仓库保持不变。
@@ -105,7 +115,7 @@ python scripts/acceptance/phase_12_5_chat_lifecycle.py
 
 ## 非目标与安全边界
 
-- 不合并 PR #44，不改 main。
+- 本阶段不合并到 main，不改 main。
 - 不自动批准，不新增权限绕过，不使用 `--dangerously-skip-permissions`。
 - 不触碰现有本机服务或端口 `:8000`、`:8010`、`:8020`。
 - 不清理或覆盖用户本机文件、数据库或工作区。

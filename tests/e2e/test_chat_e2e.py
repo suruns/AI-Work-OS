@@ -127,7 +127,10 @@ def test_chat_displays_scoped_tasks_and_approves_or_rejects_in_conversation(dash
         with Session(engine) as db:
             task_rows = []
             approval_ids = []
-            for title in ("Chat approve task", "Chat reject task"):
+            for title in (
+                "Chat approve task", "Chat reject task",
+                "Chat stale scope task", "Chat expired task",
+            ):
                 task = Task(
                     project_id=project["id"], title=title,
                     prompt="仅修改 app.py 中的 value。",
@@ -144,6 +147,10 @@ def test_chat_displays_scoped_tasks_and_approves_or_rejects_in_conversation(dash
                     workspace_path=str(workspace), scope_hash=task_scope_hash(task),
                     status="pending", expires_at=utcnow() + timedelta(hours=1),
                 )
+                if title == "Chat stale scope task":
+                    task.prompt = "任务范围在审批后发生变化。"
+                elif title == "Chat expired task":
+                    approval.expires_at = utcnow() - timedelta(seconds=1)
                 db.add_all([
                     approval,
                     ConversationTask(conversation_id=conversation_id, task_id=task.id),
@@ -170,7 +177,15 @@ def test_chat_displays_scoped_tasks_and_approves_or_rejects_in_conversation(dash
 
     page.locator(".task-card").filter(has_text="Chat approve task").wait_for(timeout=10_000)
     page.locator(".task-card").filter(has_text="Chat reject task").wait_for(timeout=10_000)
-    assert page.locator("#conversation-tasks").locator(".task-card").count() == 2
+    stale_card = page.locator(".task-card").filter(has_text="Chat stale scope task")
+    expired_card = page.locator(".task-card").filter(has_text="Chat expired task")
+    stale_card.wait_for(timeout=10_000)
+    expired_card.wait_for(timeout=10_000)
+    assert page.locator("#conversation-tasks").locator(".task-card").count() == 4
+    assert stale_card.get_by_text("审批：范围已变化，原授权不可用").count() == 1
+    assert stale_card.get_by_role("button", name="批准执行").count() == 0
+    assert expired_card.get_by_text("审批：已过期").count() == 1
+    assert expired_card.get_by_role("button", name="批准执行").count() == 0
     page.on("dialog", lambda dialog: dialog.accept())
 
     approve_card = page.locator(".task-card").filter(has_text="Chat approve task")

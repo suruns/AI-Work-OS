@@ -84,12 +84,7 @@ python scripts/acceptance/phase_12_5_chat_lifecycle.py
 
 已在独立 worktree（`/tmp/awos-phase-12-5-hardening-cfbe6dd`，HEAD `cfbe6dd`）中使用真实 Master Agent MCP、真实 Claude CLI 和 Bubblewrap 执行完整验收并通过（`EXIT=0`）。首次运行因未设置必需的 `AI_WORK_OS_CLAUDE_MODEL` 环境变量而由前置检查退出；设置既有值 `deepseek-flash` 后通过，未修改模型配置文件，也未使用权限绕过参数。
 
-- 两轮 Master Agent 回合保持同一 session（`session_continuity=true`）；第一轮工具调用包含 `request_execution`，第二轮为 `get_task,list_tasks`。
-- 浏览器在 Chat 页面完成审批；审批范围为 task-specific workspace，源仓库保持不变（`source_repository_unchanged=true`）。
-- Worker 在 Bubblewrap 中执行成功（`task_status=succeeded`、`verification=passed`、`workspace_status=ready`），只修改 task worktree，任务改动为 `?? phase-12-5-proof.txt`。
-- Chat 证据可展示任务事件、产物与 `phase-12-5-proof.txt` 的 diff；审批后 broker socket 已清理。
-
-验收输出确认：`master_turns=2`、`session_continuity=true`；Chat 审批绑定 task-specific workspace；Worker `task_status=succeeded`、`verification=passed`、`workspace_status=ready`；Master 与 Worker 均使用 Bubblewrap；Chat 显示 `phase-12-5-proof.txt` 变更；`source_repository_unchanged=true`、`broker_socket_cleanup=passed`。独立执行 `tests/test_execution_approval.py`：32 passed。
+验收证据：`master_turns=2`、`session_continuity=true`；第一轮工具包含 `request_execution`，第二轮为 `get_task,list_tasks`；Chat 审批绑定 task-specific workspace；Worker `task_status=succeeded`、`verification=passed`、`workspace_status=ready`；Master 与 Worker 均使用 Bubblewrap；Chat 显示 `phase-12-5-proof.txt` 变更；`source_repository_unchanged=true`、`broker_socket_cleanup=passed`。独立执行 `tests/test_execution_approval.py`：32 passed。
 
 验收过程中发现并修复：managed linked worktree 的共享 Git 元数据位于工作区之外，导致只读快照沙箱内 `git rev-parse` 失败、Chat 差异不可用。现在快照沙箱会只读挂载经数据库校验的共享 Git 目录（仅 `execution_kind=snapshot`；任务执行沙箱仍不挂载），并新增单元测试与真实 Bubblewrap 回归测试。
 

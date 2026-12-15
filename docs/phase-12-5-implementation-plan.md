@@ -46,8 +46,6 @@ Chat 任务卡片持续显示 queued / running / terminal 状态、verification 
 
 ## 实施进度
 
-<details>
-
 
 
 ### 已实现（本机真实验收已通过）
@@ -95,14 +93,12 @@ python scripts/acceptance/phase_12_5_chat_lifecycle.py
 
 验收过程中发现并修复：managed linked worktree 的共享 Git 元数据位于工作区之外，导致只读快照沙箱内 `git rev-parse` 失败、Chat 差异不可用。现在快照沙箱会只读挂载经数据库校验的共享 Git 目录（仅 `execution_kind=snapshot`；任务执行沙箱仍不挂载），并新增单元测试与真实 Bubblewrap 回归测试。
 
-### 尚未完成
+### 验收完成
 
-- 最新 head `333415f` 的 GitHub Actions Run #1438 全部通过：API / unit、Execution Approval 专项、Phase 11.6 Goal Orchestration，以及 Dashboard E2E 连续三轮。
-- 审批过期与 scope 变化不可批准、拒绝后 Worker 不可领取已由 API / 审批测试和浏览器 E2E 覆盖。
-- 新增浏览器回归测试，验证待审批、执行中、已完成三种任务状态及审批 / 验证信息在页面刷新后均从持久化数据恢复。
+- 最新 PR head `333415f` 的 GitHub Actions Run #1438 全部通过：API / unit、Execution Approval 专项、Phase 11.6 Goal Orchestration，以及 Dashboard E2E 连续三轮。
+- 审批过期与 scope 变化不可批准、拒绝后 Worker 不可领取，已由 API / 审批测试和浏览器 E2E 覆盖。
+- 浏览器回归测试覆盖待审批、执行中、已完成三种任务状态，以及审批 / 验证信息在页面刷新后的持久化恢复。
 
-
-</details>
 
 ## 验收门槛
 

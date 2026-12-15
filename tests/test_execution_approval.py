@@ -20,7 +20,7 @@ from ai_work_os import worker
 from ai_work_os.execution_approval import approval_is_valid, require_local_control_plane, runtime_execution_policy
 from ai_work_os.repositories import ProjectRepository, Repository
 from ai_work_os.workspaces import TaskWorkspace
-from ai_work_os.models import ExecutionApproval, Project, Task, TaskEvent, utcnow
+from ai_work_os.models import ConversationTask, ExecutionApproval, Project, Task, TaskEvent, utcnow
 
 client = TestClient(app)
 
@@ -92,6 +92,60 @@ def test_rejected_approval_never_becomes_valid(tmp_path):
         assert approval_is_valid(db, record) is False
 
 
+def test_conversation_task_api_exposes_invalid_approval_scope(tmp_path):
+    project, task = _configured_task(tmp_path)
+    conversation_response = client.post("/conversations", json={
+        "project_id": project["id"], "title": "审批范围恢复测试",
+    })
+    assert conversation_response.status_code == 201, conversation_response.text
+    conversation_id = conversation_response.json()["id"]
+    with SessionLocal() as db:
+        db.add(ConversationTask(conversation_id=conversation_id, task_id=task["id"]))
+        db.commit()
+
+    approval = client.post(f"/execution-approvals/request/{task['id']}").json()
+    initial = client.get(f"/conversations/{conversation_id}/tasks")
+    assert initial.status_code == 200, initial.text
+    item = next(row for row in initial.json()["tasks"] if row["id"] == task["id"])
+    assert item["approval"]["status"] == "pending"
+    assert item["approval"]["scope_valid"] is True
+
+    with SessionLocal() as db:
+        db.get(Task, task["id"]).prompt = "任务范围已被修改"
+        db.commit()
+    refreshed = client.get(f"/conversations/{conversation_id}/tasks")
+    assert refreshed.status_code == 200
+    item = next(row for row in refreshed.json()["tasks"] if row["id"] == task["id"])
+    assert item["approval"]["status"] == "pending"
+    assert item["approval"]["scope_valid"] is False
+    assert item["approval"]["can_resubmit"] is True
+    blocked = client.post(f"/execution-approvals/{approval['id']}/approve", json={})
+    assert blocked.status_code == 409
+
+
+def test_conversation_task_api_exposes_expired_approval_status(tmp_path):
+    project, task = _configured_task(tmp_path)
+    conversation_response = client.post("/conversations", json={
+        "project_id": project["id"], "title": "过期审批恢复测试",
+    })
+    assert conversation_response.status_code == 201, conversation_response.text
+    conversation_id = conversation_response.json()["id"]
+    with SessionLocal() as db:
+        db.add(ConversationTask(conversation_id=conversation_id, task_id=task["id"]))
+        db.commit()
+    approval = client.post(f"/execution-approvals/request/{task['id']}").json()
+    with SessionLocal() as db:
+        db.get(ExecutionApproval, approval["id"]).expires_at = (
+            utcnow() - __import__("datetime").timedelta(seconds=1)
+        )
+        db.commit()
+    response = client.get(f"/conversations/{conversation_id}/tasks")
+    assert response.status_code == 200
+    item = next(row for row in response.json()["tasks"] if row["id"] == task["id"])
+    assert item["approval"]["status"] == "expired"
+    assert item["approval"]["scope_valid"] is False
+
+
 def test_approval_is_invalidated_when_project_workspace_changes(tmp_path):
     project, task = _configured_task(tmp_path)
     approval = client.post(f"/execution-approvals/request/{task['id']}").json()
@@ -130,6 +184,10 @@ def test_worker_never_claims_unapproved_configured_task_or_starts_after_revocati
             db.commit()
             task_id, approval_id, project_id = task.id, approval.id, project.id
 
+        assert worker.claim_task() is None
+        with factory() as db:
+            db.get(ExecutionApproval, approval_id).status = "rejected"
+            db.commit()
         assert worker.claim_task() is None
         with factory() as db:
             db.get(ExecutionApproval, approval_id).status = "approved"

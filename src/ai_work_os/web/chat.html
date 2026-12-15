@@ -118,12 +118,14 @@ function renderConversationTasks(){
  if(!conversationTasks.length){root.classList.remove("visible");root.innerHTML="";return}
  root.classList.add("visible");
  root.innerHTML='<div class="task-board-head"><strong>当前对话的任务</strong><span>'+conversationTasks.length+' 项 · 状态自动刷新</span></div>'+conversationTasks.map(task=>{
-  const approval=task.approval,workspace=task.workspace||{},pending=approval&&approval.status==="pending";
+  const approval=task.approval,workspace=task.workspace||{};
+  const pending=Boolean(approval&&approval.status==="pending"&&approval.scope_valid===true);
+  const approvalScopeInvalid=Boolean(approval&&approval.scope_valid===false&&["pending","approved"].includes(approval.status));
   const verification="验证："+verificationZh(task.verification_status);
   const workspaceLine=(workspace.status==="ready"?"隔离工作区已就绪":workspace.status==="provisioning"?"隔离工作区准备中":workspace.status==="not_managed"?"未使用托管工作区":"工作区："+statusZh(workspace.status));
-  const approvalLine=approval?"审批："+statusZh(approval.status):"无需审批";
+  const approvalLine=approvalScopeInvalid?"审批：范围已变化，原授权不可用":approval?"审批："+statusZh(approval.status):"无需审批";
   const scope=[task.prompt||"",task.acceptance_criteria?"验收标准：\n"+task.acceptance_criteria:"未配置验收标准", "验证命令：\n"+((task.verification_commands||[]).join("\n")||"未配置"),"工作区："+(workspace.workspace_path||"未知"),"分支："+(workspace.branch_name||"无"),"权限模式："+(task.permission_mode||"未知"),approval?"审批有效期至："+(when(approval.expires_at)||"未知"):""].filter(Boolean).join("\n\n");
-  const approvalHtml=pending?'<div class="approval-box"><strong>需要你批准写入执行</strong><div class="task-card-meta">批准后 Worker 才能领取任务。批准不会代表任务已经开始。</div><div class="approval-actions"><button class="approve" data-approval-action="approve" data-approval-id="'+esc(approval.id)+'" data-task-id="'+esc(task.id)+'">批准执行</button><button class="reject" data-approval-action="reject" data-approval-id="'+esc(approval.id)+'" data-task-id="'+esc(task.id)+'">拒绝</button></div></div>':"";
+  const approvalHtml=pending?'<div class="approval-box"><strong>需要你批准写入执行</strong><div class="task-card-meta">批准后 Worker 才能领取任务。批准不会代表任务已经开始。</div><div class="approval-actions"><button class="approve" data-approval-action="approve" data-approval-id="'+esc(approval.id)+'" data-task-id="'+esc(task.id)+'">批准执行</button><button class="reject" data-approval-action="reject" data-approval-id="'+esc(approval.id)+'" data-task-id="'+esc(task.id)+'">拒绝</button></div></div>':approvalScopeInvalid?'<div class="approval-box"><strong>审批范围已失效</strong><div class="task-card-meta">任务内容、项目或工作区已变化。原审批不能授权当前任务，Worker 将拒绝执行。</div></div>':"";
   const evidence=taskEvidence.has(task.id)?renderTaskEvidence(task.id):'<button class="task-evidence-button" data-load-evidence="'+esc(task.id)+'">查看执行日志、事件与文件差异</button>';
   return '<article class="task-card"><div class="task-card-head"><div class="task-card-title">'+esc(task.title)+'</div><span class="task-card-status">'+esc(statusZh(task.status))+'</span></div><div class="task-card-meta">'+esc(approvalLine)+' · '+esc(verification)+' · '+esc(workspaceLine)+'<br>创建：'+esc(when(task.created_at))+(task.started_at?' · 开始：'+esc(when(task.started_at)):"")+(task.finished_at?' · 结束：'+esc(when(task.finished_at)):"")+'</div><details '+(pending?'open':"")+'><summary>查看任务说明、审批范围与工作区</summary><div class="task-scope">'+esc(scope)+'</div>'+(task.error_summary?'<div class="task-scope">错误摘要：'+esc(task.error_summary)+'</div>':"")+'</details>'+approvalHtml+'<div>'+evidence+'</div></article>';
  }).join("");
@@ -144,7 +146,7 @@ async function handleTaskBoardClick(event){
  const approve=event.target.closest("[data-approval-action]");
  if(approve){
   const action=approve.dataset.approvalAction,task=conversationTasks.find(item=>item.id===approve.dataset.taskId);
-  if(!task||!task.approval||task.approval.status!=="pending")return;
+  if(!task||!task.approval||task.approval.status!=="pending"||task.approval.scope_valid!==true)return;
   const title=task.title||"此任务";
   const prompt=action==="approve"?"确认批准任务「"+title+"」？Worker 将在获批后领取任务。":"确认拒绝任务「"+title+"」？任务不会执行。";
   if(!confirm(prompt))return;

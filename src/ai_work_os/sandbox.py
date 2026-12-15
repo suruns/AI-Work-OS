@@ -241,8 +241,11 @@ def build_sandbox_invocation(
     execution_kind: str = "task", claude_config_dir: Path | None = None,
     mcp_broker_socket_path: Path | None = None,
     mcp_runtime_paths: Sequence[Path] = (),
+    snapshot_git_common_dir: Path | None = None,
 ) -> SandboxInvocation:
     """Build a fail-closed Bubblewrap invocation; never falls back to host execution."""
+    if snapshot_git_common_dir is not None and execution_kind != "snapshot":
+        raise ValueError("snapshot Git common directory is only allowed for snapshot execution")
     if sandbox_mode() == "off":
         return SandboxInvocation(list(command), str(workspace), env, {
             "enabled": False, "backend": "none", "network": "host",
@@ -282,6 +285,29 @@ def build_sandbox_invocation(
     task_path = Path(task_dir).resolve(strict=True)
     if not task_path.is_dir():
         raise ValueError("sandbox task artifact directory must exist")
+    snapshot_git_common = None
+    if snapshot_git_common_dir is not None:
+        common_input = Path(snapshot_git_common_dir).expanduser().absolute()
+        if common_input.is_symlink() or common_input != common_input.resolve(strict=True):
+            raise ValueError("snapshot Git common directory must be canonical and not a symlink")
+        common = common_input.resolve(strict=True)
+        if not common.is_dir():
+            raise ValueError("snapshot Git common directory must be a directory")
+        broad_roots = {Path("/"), Path("/home"), Path("/etc"), Path("/proc"),
+                       Path("/dev"), Path("/tmp"), Path("/var"), Path("/run")}
+        home = Path.home().resolve(strict=True)
+        if common in broad_roots or _inside(home, common):
+            raise ValueError(f"snapshot Git common directory is too broad to mount safely: {common}")
+        if _inside(workspace_path, common):
+            raise ValueError("snapshot Git common directory cannot contain the workspace")
+        if _inside(task_path, common):
+            raise ValueError("snapshot Git common directory cannot contain task artifacts")
+        # A repository whose metadata lives inside the workspace (a normal checkout)
+        # is already covered by the read-only workspace mount.
+        if not _inside(common, workspace_path) and not any(
+            _inside(common, Path(root)) for root in SYSTEM_ROOTS
+        ):
+            snapshot_git_common = common
     persistent_claude_path = None
     if claude_config_dir is not None:
         config_input = Path(claude_config_dir).expanduser().absolute()
@@ -394,6 +420,13 @@ def build_sandbox_invocation(
         args.extend(["--dir", directory])
     for mount in runtime_mounts:
         args.extend(mount)
+    if snapshot_git_common is not None:
+        # Linked worktrees keep their shared object database and worktree
+        # metadata outside the workspace. Read-only Git snapshots still need it.
+        for directory in _target_dirs({str(snapshot_git_common.parent)}):
+            if directory != "/tmp":
+                args.extend(["--dir", directory])
+        args.extend(["--ro-bind", str(snapshot_git_common), str(snapshot_git_common)])
     args.extend(["--ro-bind" if permission_mode == "plan" else "--bind",
                  str(workspace_path), "/workspace"])
     if task_hidden_target:
@@ -466,5 +499,6 @@ def build_sandbox_invocation(
         "persistent_claude_config": persistent_claude_path is not None,
         "mcp_broker_socket": "/run/awos-mcp.sock" if broker_socket is not None else None,
         "mcp_runtime_mounts": sorted(set(mcp_runtime_visible)),
+        "snapshot_git_common_dir": str(snapshot_git_common) if snapshot_git_common else None,
         "execution_kind": execution_kind,
     })

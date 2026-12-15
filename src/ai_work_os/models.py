@@ -179,6 +179,22 @@ class AgentTurnEvent(Base):
     payload: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
 
+class ConversationTask(Base):
+    """Durable, conversation-scoped association for tasks created by the Master Agent."""
+    __tablename__ = "conversation_tasks"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "task_id", name="uq_conversation_task"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class MCPToolInvocation(Base):
     """Durable idempotency record for a mutating MCP tool call within one AgentTurn."""
     __tablename__ = "mcp_tool_invocations"

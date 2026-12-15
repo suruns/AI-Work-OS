@@ -109,7 +109,7 @@ Implemented in this PR:
 - Preserve absolute workspace virtualenv shebangs with a sandbox-local symlink alias to `/workspace`; this does not mount the host parent directory.
 - Record `executor.sandbox_configured` / `executor.sandbox_failed` metadata for normal, repair, verification, and Git snapshot subprocesses.
 - Hide task artifact directories with a tmpfs overlay when they are nested inside the selected workspace; reject nested host mountpoints to prevent recursive bind exposure.
-- Run every Git snapshot command, including `rev-parse --show-toplevel`, in a read-only sandbox. Resolve the sandbox's `/workspace` root back to the host-selected workspace only after the sandboxed probe returns exactly `/workspace`; disable external diff/textconv and fsmonitor helpers. Sandboxed snapshots require the selected workspace to be the repository root.
+- Run every Git snapshot command, including `rev-parse --show-toplevel`, in a read-only sandbox. Resolve the sandbox's `/workspace` root back to the host-selected workspace only after the sandboxed probe returns `/workspace` or the selected workspace path; disable external diff/textconv and fsmonitor helpers. Sandboxed snapshots require the selected workspace to be the repository root. When the workspace is a managed linked worktree, mount the DB-verified shared Git directory (for example `source-repository/.git`) read-only into the snapshot sandbox, only for `execution_kind=snapshot`, so `git` can resolve the worktree's object database and metadata without exposing it to task execution.
 
 ### Operator acceptance completed
 

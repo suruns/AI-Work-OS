@@ -376,3 +376,56 @@ def test_master_agent_mcp_runtime_rejects_home_directory_mount(tmp_path, monkeyp
             [str(claude)], workspace, task_dir, "plan", {"PATH": f"{claude.parent}:{fake_bin}"},
             execution_kind="master_agent", mcp_runtime_paths=(Path.home(),),
         )
+
+
+def _snapshot_sandbox_fixture(tmp_path, monkeypatch):
+    workspace, task_dir, fake_bin = tmp_path / "workspace", tmp_path / "task", tmp_path / "bin"
+    workspace.mkdir(); task_dir.mkdir(); fake_bin.mkdir()
+    bwrap = fake_bin / "bwrap"
+    bwrap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    bwrap.chmod(0o755)
+    git = fake_bin / "git"
+    git.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    git.chmod(0o755)
+    monkeypatch.setenv("AI_WORK_OS_SANDBOX_MODE", "bubblewrap")
+    monkeypatch.setenv("AI_WORK_OS_BWRAP_BIN", str(bwrap))
+    monkeypatch.setenv("AI_WORK_OS_SANDBOX_NETWORK", "host")
+    monkeypatch.setenv("AI_WORK_OS_SANDBOX_RUNTIME_PATHS", str(fake_bin))
+    return workspace, task_dir, fake_bin
+
+
+def test_snapshot_mounts_verified_linked_worktree_metadata_read_only(tmp_path, monkeypatch):
+    workspace, task_dir, fake_bin = _snapshot_sandbox_fixture(tmp_path, monkeypatch)
+    common = tmp_path / "source-repository" / ".git"
+    common.mkdir(parents=True)
+    result = build_sandbox_invocation(
+        ["git", "status"], workspace, task_dir, "plan", {"PATH": str(fake_bin)},
+        execution_kind="snapshot", snapshot_git_common_dir=common,
+    )
+    ro_binds = [result.command[i:i+3] for i in range(len(result.command)-2)
+                if result.command[i] == "--ro-bind"]
+    assert ["--ro-bind", str(common.resolve()), str(common.resolve())] in ro_binds
+    assert result.metadata["snapshot_git_common_dir"] == str(common.resolve())
+    assert result.metadata["workspace_access"] == "read_only"
+
+
+def test_snapshot_metadata_mount_is_rejected_outside_snapshot_execution(tmp_path, monkeypatch):
+    workspace, task_dir, fake_bin = _snapshot_sandbox_fixture(tmp_path, monkeypatch)
+    common = tmp_path / "source-repository" / ".git"
+    common.mkdir(parents=True)
+    with pytest.raises(ValueError, match="only allowed for snapshot execution"):
+        build_sandbox_invocation(
+            ["git", "status"], workspace, task_dir, "plan", {"PATH": str(fake_bin)},
+            execution_kind="task", snapshot_git_common_dir=common,
+        )
+
+
+def test_snapshot_skips_metadata_mount_already_covered_by_workspace(tmp_path, monkeypatch):
+    workspace, task_dir, fake_bin = _snapshot_sandbox_fixture(tmp_path, monkeypatch)
+    common = workspace / ".git"
+    common.mkdir()
+    result = build_sandbox_invocation(
+        ["git", "status"], workspace, task_dir, "plan", {"PATH": str(fake_bin)},
+        execution_kind="snapshot", snapshot_git_common_dir=common,
+    )
+    assert result.metadata["snapshot_git_common_dir"] is None

@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 from ai_work_os import mcp_control_plane as mcp
 from ai_work_os import workspaces  # register TaskWorkspace metadata before isolated DB creation
 from ai_work_os.db import Base
-from ai_work_os.models import (AgentTurn, Conversation, ConversationMessage, ExecutionApproval, MCPToolInvocation, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow)
+from ai_work_os.models import (AgentTurn, Conversation, ConversationMessage, ConversationTask, ExecutionApproval, MCPToolInvocation, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow)
 
 
 def isolated(monkeypatch, tmp_path):
@@ -129,6 +129,13 @@ def test_master_agent_create_task_uses_default_repository_worktree_and_is_idempo
             assert Path(workspace.workspace_path, "README.md").read_text() == "master workspace fixture\n"
             assert db.query(Task).filter_by(project_id=project_id).count() == 1
             assert db.query(TaskWorkspace).filter_by(task_id=task.id).count() == 1
+            turn = db.scalar(select(AgentTurn))
+            association = db.scalar(select(ConversationTask).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+                ConversationTask.task_id == task.id,
+            ))
+            assert association is not None
+            assert db.query(ConversationTask).count() == 1
             assert db.query(MCPToolInvocation).filter_by(request_id="s:managed-task-once").one().result["id"] == task.id
         assert (source / "README.md").read_text() == "master workspace fixture\n"
     finally:
@@ -248,6 +255,11 @@ def test_master_agent_request_execution_approval_binds_managed_workspace(monkeyp
             assert approval.workspace_path != str(tmp_path)
             assert result["approval_status"] == "pending"
             assert approval.status == "pending"
+            turn = db.scalar(select(AgentTurn))
+            assert db.scalar(select(ConversationTask.id).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+                ConversationTask.task_id == task.id,
+            )) is not None
     finally:
         engine.dispose()
 
@@ -561,6 +573,13 @@ def test_create_task_json_rpc_retry_returns_original_result(monkeypatch, tmp_pat
             records = list(db.scalars(select(MCPToolInvocation)))
             assert len(records) == 1
             assert records[0].request_id == "s:task-call-1"
+            turn = db.scalar(select(AgentTurn))
+            association = db.scalar(select(ConversationTask).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+                ConversationTask.task_id == first_value["id"],
+            ))
+            assert association is not None
+            assert len(list(db.scalars(select(ConversationTask)))) == 1
     finally:
         engine.dispose()
 
@@ -590,6 +609,14 @@ def test_create_workflow_json_rpc_retry_is_atomic_and_idempotent(monkeypatch, tm
             assert len(list(db.scalars(select(Workflow).where(Workflow.project_id == project_id)))) == 1
             assert len(list(db.scalars(select(Task).where(Task.project_id == project_id)))) == 2
             assert len(list(db.scalars(select(MCPToolInvocation)))) == 1
+            turn = db.scalar(select(AgentTurn))
+            associations = list(db.scalars(select(ConversationTask).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+            )))
+            assert {item.task_id for item in associations} == {
+                task["id"] for task in first_value["tasks"]
+            }
+            assert len(associations) == 2
     finally:
         engine.dispose()
 
@@ -686,6 +713,14 @@ def test_request_execution_creates_pending_approval_and_is_idempotent(monkeypatc
             )) is not None
             assert db.scalar(select(MCPToolInvocation).where(
                 MCPToolInvocation.request_id == "s:write-request-1"
+            )) is not None
+            turn = db.scalar(select(AgentTurn))
+            assert db.scalar(select(ConversationTask.id).where(
+                ConversationTask.conversation_id == turn.conversation_id,
+                ConversationTask.task_id == task.id,
+            )) is not None
+            assert db.scalar(select(ConversationTask.id).where(
+                ConversationTask.task_id == task.id,
             )) is not None
     finally:
         engine.dispose()

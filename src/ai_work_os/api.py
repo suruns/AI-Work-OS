@@ -10,10 +10,10 @@ from fastapi import FastAPI, HTTPException, Query
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from .db import Base, SessionLocal, engine, ensure_schema_compatibility
-from .models import AgentTurn, AgentTurnEvent, Conversation, ConversationMessage, ExecutionApproval, MasterRun, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, Worker, utcnow
-from .execution_approval import router as execution_approval_router
+from .models import AgentTurn, AgentTurnEvent, Conversation, ConversationMessage, ConversationTask, ExecutionApproval, MasterRun, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, Worker, utcnow
+from .execution_approval import router as execution_approval_router, _payload as execution_approval_payload
 from .repositories import router as repositories_router
-from .workspaces import router as workspaces_router
+from .workspaces import TaskWorkspace, router as workspaces_router
 from .schemas import AgentTurnEventRead, AgentTurnRead, ConversationCreate, ConversationMessageCreate, ConversationMessageRead, ConversationUpdate, ProjectCreate, ProjectUpdate, TaskCreate, TaskRead, TaskEventRead, WorkflowCreate
 
 Base.metadata.create_all(bind=engine)
@@ -542,6 +542,84 @@ def get_conversation(conversation_id: str) -> dict:
         if conversation is None:
             raise HTTPException(status_code=404, detail="对话不存在。")
         return _conversation_payload(db, conversation)
+
+
+
+@app.get("/conversations/{conversation_id}/tasks")
+def list_conversation_tasks(
+    conversation_id: str,
+    limit: int = Query(default=100, ge=1, le=200),
+) -> dict:
+    """Return only tasks explicitly and durably associated with this conversation."""
+    with SessionLocal() as db:
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="对话不存在。")
+        rows = db.execute(
+            select(ConversationTask, Task)
+            .join(Task, Task.id == ConversationTask.task_id)
+            .where(
+                ConversationTask.conversation_id == conversation.id,
+                Task.project_id == conversation.project_id,
+            )
+            .order_by(ConversationTask.created_at.desc(), ConversationTask.id.desc())
+            .limit(limit)
+        ).all()
+        items = []
+        for link, task in rows:
+            approval = db.scalar(
+                select(ExecutionApproval).where(ExecutionApproval.task_id == task.id)
+            )
+            workspace = db.scalar(
+                select(TaskWorkspace).where(TaskWorkspace.task_id == task.id)
+            )
+            approval_state = execution_approval_payload(db, approval) if approval else None
+            items.append({
+                "id": task.id,
+                "title": task.title,
+                "prompt": task.prompt,
+                "project_id": task.project_id,
+                "status": task.status,
+                "permission_mode": task.permission_mode,
+                "requires_approval": bool(task.requires_approval),
+                "acceptance_criteria": task.acceptance_criteria,
+                "verification_commands": task.verification_commands or [],
+                "verification_status": task.verification_status,
+                "exit_code": task.exit_code,
+                "error_summary": task.error_summary,
+                "created_at": task.created_at.isoformat() if task.created_at else None,
+                "started_at": task.started_at.isoformat() if task.started_at else None,
+                "finished_at": task.finished_at.isoformat() if task.finished_at else None,
+                "conversation_linked_at": link.created_at.isoformat() if link.created_at else None,
+                "workspace": ({
+                    "id": workspace.id,
+                    "status": workspace.status,
+                    "workspace_path": workspace.workspace_path,
+                    "branch_name": workspace.branch_name,
+                    "base_branch": workspace.base_branch,
+                    "base_commit": workspace.base_commit,
+                } if workspace else {
+                    "id": None,
+                    "status": "not_managed",
+                    "workspace_path": task.workspace_path,
+                    "branch_name": None,
+                    "base_branch": None,
+                    "base_commit": None,
+                }),
+                "approval": ({
+                    "id": approval.id,
+                    "status": approval_state["status"],
+                    "scope_valid": approval_state["scope_valid"],
+                    "can_resubmit": approval_state["can_resubmit"],
+                    "requested_at": approval.requested_at.isoformat() if approval.requested_at else None,
+                    "decided_at": approval.decided_at.isoformat() if approval.decided_at else None,
+                    "expires_at": approval.expires_at.isoformat() if approval.expires_at else None,
+                    "decision_source": approval.decision_source,
+                    "decision_note": approval.decision_note,
+                    "scope_hash": approval.scope_hash,
+                } if approval else None),
+            })
+        return {"conversation_id": conversation.id, "tasks": items}
 
 
 @app.get("/master-runs")

@@ -10,11 +10,15 @@ from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta, timezone
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from ai_work_os import db as db_module
+from ai_work_os.db import Base
 from ai_work_os.api import app
 from ai_work_os import api as api_module
 from ai_work_os import worker
 from ai_work_os.db import SessionLocal
-from ai_work_os.models import AgentTurnEvent, Conversation, ExecutionApproval, MasterRun, Project, Task, TaskEvent, Workflow, utcnow
+from ai_work_os.models import AgentTurnEvent, Conversation, ConversationTask, ExecutionApproval, MasterRun, MasterRunTask, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, utcnow
 
 client = TestClient(app)
 
@@ -24,6 +28,131 @@ def utc_timestamp(value):
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.timestamp()
+
+
+
+def test_conversation_tasks_endpoint_is_scoped_to_explicit_conversation_links(tmp_path):
+    project = client.post("/projects", json={
+        "name": "Conversation task scope", "slug": f"conversation-task-{uuid4().hex[:8]}",
+        "workspace_path": str(tmp_path),
+    }).json()
+    other_project = client.post("/projects", json={
+        "name": "Other conversation project", "slug": f"other-conversation-{uuid4().hex[:8]}",
+        "workspace_path": str(tmp_path),
+    }).json()
+    first = client.post("/conversations", json={
+        "project_id": project["id"], "title": "First conversation",
+    }).json()
+    second = client.post("/conversations", json={
+        "project_id": project["id"], "title": "Second conversation",
+    }).json()
+    foreign = client.post("/conversations", json={
+        "project_id": other_project["id"], "title": "Foreign conversation",
+    }).json()
+
+    task_ids = []
+    with SessionLocal() as db:
+        for title, project_id in (
+            ("First task", project["id"]),
+            ("Second task", project["id"]),
+            ("Foreign task", other_project["id"]),
+        ):
+            task = Task(
+                project_id=project_id, title=title, prompt=f"Prompt for {title}",
+                workspace_path=str(tmp_path), status="queued", permission_mode="configured",
+                requires_approval=True, acceptance_criteria="只修改目标文件",
+                verification_commands=["python -m pytest -q"],
+                verification_status="pending",
+            )
+            db.add(task)
+            db.flush()
+            task_ids.append(task.id)
+        db.add_all([
+            ConversationTask(conversation_id=first["id"], task_id=task_ids[0]),
+            ConversationTask(conversation_id=second["id"], task_id=task_ids[1]),
+            ConversationTask(conversation_id=foreign["id"], task_id=task_ids[2]),
+        ])
+        db.add(ExecutionApproval(
+            task_id=task_ids[0], project_id=project["id"],
+            workspace_path=str(tmp_path), scope_hash="a" * 64,
+            status="pending", expires_at=utcnow() + timedelta(hours=1),
+        ))
+        db.commit()
+
+    response = client.get(f"/conversations/{first['id']}/tasks")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["conversation_id"] == first["id"]
+    assert [item["id"] for item in payload["tasks"]] == [task_ids[0]]
+    task = payload["tasks"][0]
+    assert task["prompt"] == "Prompt for First task"
+    assert task["acceptance_criteria"] == "只修改目标文件"
+    assert task["verification_commands"] == ["python -m pytest -q"]
+    assert task["approval"]["status"] == "pending"
+    assert task["workspace"]["status"] == "not_managed"
+
+    assert client.get(f"/conversations/{second['id']}/tasks").json()["tasks"][0]["id"] == task_ids[1]
+    assert client.get(f"/conversations/{foreign['id']}/tasks").json()["tasks"][0]["id"] == task_ids[2]
+    assert client.get(f"/conversations/{uuid4()}/tasks").status_code == 404
+
+
+
+
+def test_schema_migration_backfills_master_run_and_workflow_tasks(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'legacy-conversations.db'}")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as db:
+            project = Project(
+                name="Legacy link project", slug=f"legacy-link-{uuid4().hex[:8]}",
+                workspace_path=str(tmp_path),
+            )
+            db.add(project)
+            db.flush()
+            conversation = Conversation(project_id=project.id, title="Legacy goal")
+            db.add(conversation)
+            db.flush()
+            run = MasterRun(
+                conversation_id=conversation.id, project_id=project.id,
+                goal="历史目标任务回填",
+            )
+            db.add(run)
+            db.flush()
+            direct_task = Task(
+                project_id=project.id, title="Legacy direct task", prompt="old goal task",
+                workspace_path=str(tmp_path),
+            )
+            workflow = Workflow(project_id=project.id, title="Legacy workflow")
+            db.add_all([direct_task, workflow])
+            db.flush()
+            workflow_task = Task(
+                project_id=project.id, workflow_id=workflow.id,
+                title="Legacy workflow task", prompt="old workflow task",
+                workspace_path=str(tmp_path),
+            )
+            db.add(workflow_task)
+            db.flush()
+            db.add_all([
+                MasterRunTask(master_run_id=run.id, task_id=direct_task.id, required=True),
+                MasterRunWorkflow(master_run_id=run.id, workflow_id=workflow.id),
+            ])
+            db.commit()
+            conversation_id = conversation.id
+            task_ids = {direct_task.id, workflow_task.id}
+
+        ConversationTask.__table__.drop(engine)
+        ConversationTask.__table__.create(engine)
+        monkeypatch.setattr(db_module, "engine", engine)
+        db_module.ensure_schema_compatibility()
+
+        with Session(engine) as db:
+            links = list(db.scalars(select(ConversationTask).where(
+                ConversationTask.conversation_id == conversation_id,
+            )))
+            assert {link.task_id for link in links} == task_ids
+    finally:
+        engine.dispose()
+
 
 
 def test_health():
@@ -729,10 +858,13 @@ def test_bubblewrap_workspace_snapshot_passes_task_context_to_every_git_call(tmp
     task_dir = tmp_path / "task-artifacts"
     task_dir.mkdir()
     task_id = "snapshot-task-123"
+    common_dir = tmp_path / "source-repository" / ".git"
+    common_dir.mkdir(parents=True)
     calls = []
 
-    async def fake_git_output(path, *args, task_dir=None, task_id=None, sandboxed=True):
-        calls.append((args, task_dir, task_id, sandboxed))
+    async def fake_git_output(path, *args, task_dir=None, task_id=None, sandboxed=True,
+                              git_common_dir=None):
+        calls.append((args, task_dir, task_id, sandboxed, git_common_dir))
         if args == ("rev-parse", "--show-toplevel"):
             return b"/workspace\n"
         return b""
@@ -741,14 +873,37 @@ def test_bubblewrap_workspace_snapshot_passes_task_context_to_every_git_call(tmp
     monkeypatch.setattr(worker, "_git_output", fake_git_output)
 
     snapshot = asyncio.run(worker.capture_workspace_snapshot(
-        workspace, task_dir=task_dir, task_id=task_id,
+        workspace, task_dir=task_dir, task_id=task_id, git_common_dir=common_dir,
     ))
 
     assert snapshot["available"] is True
     assert snapshot["repository_root"] == str(workspace.resolve())
     assert len(calls) == 3
     assert all(call[1] == task_dir and call[2] == task_id and call[3] is True for call in calls)
+    assert all(call[4] == common_dir for call in calls)
     assert calls[0][0] == ("rev-parse", "--show-toplevel")
+
+
+def test_bubblewrap_workspace_snapshot_accepts_host_worktree_root(tmp_path, monkeypatch):
+    workspace = tmp_path / "git-workspace"
+    workspace.mkdir()
+    task_dir = tmp_path / "task-artifacts"
+    task_dir.mkdir()
+
+    async def fake_git_output(path, *args, **kwargs):
+        if args == ("rev-parse", "--show-toplevel"):
+            return f"{workspace.resolve()}\n".encode()
+        return b""
+
+    monkeypatch.setattr(worker, "sandbox_mode", lambda: "bubblewrap")
+    monkeypatch.setattr(worker, "_git_output", fake_git_output)
+
+    snapshot = asyncio.run(worker.capture_workspace_snapshot(
+        workspace, task_dir=task_dir, task_id="snapshot-task",
+    ))
+
+    assert snapshot["available"] is True
+    assert snapshot["repository_root"] == str(workspace.resolve())
 
 
 def test_bubblewrap_snapshot_explains_git_metadata_outside_workspace(tmp_path, monkeypatch):
@@ -764,7 +919,7 @@ def test_bubblewrap_snapshot_explains_git_metadata_outside_workspace(tmp_path, m
 
     assert snapshot["available"] is False
     assert "selected workspace must itself be a Git repository root" in snapshot["reason"]
-    assert "parent-directory Git metadata is not mounted" in snapshot["reason"]
+    assert "verified shared Git directory" in snapshot["reason"]
 
 
 

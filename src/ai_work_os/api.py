@@ -11,7 +11,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from .db import Base, SessionLocal, engine, ensure_schema_compatibility
 from .models import AgentTurn, AgentTurnEvent, Conversation, ConversationMessage, ConversationTask, ExecutionApproval, MasterRun, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, Worker, utcnow
-from .execution_approval import router as execution_approval_router
+from .execution_approval import router as execution_approval_router, _payload as execution_approval_payload
 from .repositories import router as repositories_router
 from .workspaces import TaskWorkspace, router as workspaces_router
 from .schemas import AgentTurnEventRead, AgentTurnRead, ConversationCreate, ConversationMessageCreate, ConversationMessageRead, ConversationUpdate, ProjectCreate, ProjectUpdate, TaskCreate, TaskRead, TaskEventRead, WorkflowCreate
@@ -573,6 +573,7 @@ def list_conversation_tasks(
             workspace = db.scalar(
                 select(TaskWorkspace).where(TaskWorkspace.task_id == task.id)
             )
+            approval_state = execution_approval_payload(db, approval) if approval else None
             items.append({
                 "id": task.id,
                 "title": task.title,
@@ -607,7 +608,9 @@ def list_conversation_tasks(
                 }),
                 "approval": ({
                     "id": approval.id,
-                    "status": approval.status,
+                    "status": approval_state["status"],
+                    "scope_valid": approval_state["scope_valid"],
+                    "can_resubmit": approval_state["can_resubmit"],
                     "requested_at": approval.requested_at.isoformat() if approval.requested_at else None,
                     "decided_at": approval.decided_at.isoformat() if approval.decided_at else None,
                     "expires_at": approval.expires_at.isoformat() if approval.expires_at else None,

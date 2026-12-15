@@ -340,3 +340,96 @@ def test_project_management_selection_survives_refresh_and_auto_refreshes(dashbo
     assert archive_response.status == 200
     page.locator(".project").filter(has_text="项目 B").get_by_text("已归档").wait_for(timeout=8_000)
     assert page.locator("#detail").get_by_text("已归档").count() >= 1
+
+
+def test_chat_task_board_restores_pending_running_and_completed_states_after_refresh(dashboard):
+    page: Page = dashboard["page"]
+    base_url = dashboard["base_url"]
+    workspace: Path = dashboard["workspace"]
+
+    page.goto(base_url, wait_until="domcontentloaded")
+    page.locator("#connection").filter(has_text="API 已连接").wait_for(timeout=10_000)
+    project_response = page.request.post(
+        base_url + "/projects",
+        data={
+            "name": "Chat refresh recovery",
+            "slug": "chat-refresh-recovery",
+            "workspace_path": str(workspace),
+        },
+    )
+    assert project_response.status == 201
+    project = project_response.json()
+    page.locator("#project-context").select_option(project["id"])
+    page.locator("#new-conversation").click()
+    page.wait_for_function("Boolean(activeConversationId)", timeout=10_000)
+    conversation_id = page.evaluate("activeConversationId")
+
+    engine = create_engine(f"sqlite:///{dashboard['db_path']}")
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            pending = Task(
+                project_id=project["id"], title="Refresh pending approval",
+                prompt="待审批任务刷新恢复探针。",
+                workspace_path=str(workspace), status="queued",
+                permission_mode="configured", requires_approval=True,
+                verification_status="pending",
+            )
+            running = Task(
+                project_id=project["id"], title="Refresh running task",
+                prompt="运行中任务刷新恢复探针。",
+                workspace_path=str(workspace), status="running",
+                permission_mode="plan", requires_approval=False,
+                verification_status="running", started_at=utcnow(),
+            )
+            completed = Task(
+                project_id=project["id"], title="Refresh completed task",
+                prompt="已完成任务刷新恢复探针。",
+                workspace_path=str(workspace), status="succeeded",
+                permission_mode="plan", requires_approval=False,
+                verification_status="passed", exit_code=0,
+                started_at=utcnow(), finished_at=utcnow(),
+            )
+            db.add_all([pending, running, completed])
+            db.flush()
+            approval = ExecutionApproval(
+                task_id=pending.id, project_id=project["id"],
+                workspace_path=str(workspace), scope_hash=task_scope_hash(pending),
+                status="pending", expires_at=utcnow() + timedelta(hours=1),
+            )
+            db.add_all([
+                approval,
+                ConversationTask(conversation_id=conversation_id, task_id=pending.id),
+                ConversationTask(conversation_id=conversation_id, task_id=running.id),
+                ConversationTask(conversation_id=conversation_id, task_id=completed.id),
+            ])
+            db.commit()
+    finally:
+        engine.dispose()
+
+    pending_card = page.locator(".task-card").filter(has_text="Refresh pending approval")
+    running_card = page.locator(".task-card").filter(has_text="Refresh running task")
+    completed_card = page.locator(".task-card").filter(has_text="Refresh completed task")
+    pending_card.wait_for(timeout=10_000)
+    running_card.wait_for(timeout=10_000)
+    completed_card.wait_for(timeout=10_000)
+    assert pending_card.get_by_text("审批：待审批").count() == 1
+    assert pending_card.get_by_role("button", name="批准执行").count() == 1
+    assert running_card.locator(".task-card-status").inner_text() == "执行中"
+    assert completed_card.locator(".task-card-status").inner_text() == "已成功"
+    assert completed_card.get_by_text("验证：验证通过").count() == 1
+
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#connection").filter(has_text="API 已连接").wait_for(timeout=10_000)
+    pending_card = page.locator(".task-card").filter(has_text="Refresh pending approval")
+    running_card = page.locator(".task-card").filter(has_text="Refresh running task")
+    completed_card = page.locator(".task-card").filter(has_text="Refresh completed task")
+    pending_card.wait_for(timeout=10_000)
+    running_card.wait_for(timeout=10_000)
+    completed_card.wait_for(timeout=10_000)
+    assert pending_card.get_by_text("审批：待审批").count() == 1
+    assert pending_card.get_by_role("button", name="批准执行").count() == 1
+    assert running_card.locator(".task-card-status").inner_text() == "执行中"
+    assert completed_card.locator(".task-card-status").inner_text() == "已成功"
+    assert completed_card.get_by_text("验证：验证通过").count() == 1
+

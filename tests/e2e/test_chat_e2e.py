@@ -534,7 +534,7 @@ def test_chat_delivery_review_selection_and_refresh_are_read_only(dashboard):
     card.get_by_role("button", name="生成交付审查").click()
     review = card.locator(".delivery-review")
     review.wait_for(timeout=10_000)
-    checkbox = review.locator('[data-delivery-path="delivery.txt"]')
+    checkbox = review.locator('input[type="checkbox"][data-delivery-path="delivery.txt"]')
     assert checkbox.is_checked() is False
     checkbox.check()
     page.wait_for_function(
@@ -549,14 +549,14 @@ def test_chat_delivery_review_selection_and_refresh_are_read_only(dashboard):
     review.get_by_role("button", name="查看 diff").click()
     review.locator("pre").filter(has_text="delivery review content").wait_for(timeout=10_000)
     card.get_by_role("button", name="查看交付审查").click()
-    assert card.locator('[data-delivery-path="delivery.txt"]').is_checked()
+    assert card.locator('input[type="checkbox"][data-delivery-path="delivery.txt"]').is_checked()
 
     page.reload(wait_until="domcontentloaded")
     page.locator("#connection").filter(has_text="API 已连接").wait_for(timeout=10_000)
     card = page.locator(".task-card").filter(has_text="Chat delivery review")
     review = card.locator(".delivery-review")
     review.wait_for(timeout=10_000)
-    assert review.locator('[data-delivery-path="delivery.txt"]').is_checked()
+    assert review.locator('input[type="checkbox"][data-delivery-path="delivery.txt"]').is_checked()
     assert subprocess.run(
         ["git", "-C", str(source), "rev-parse", "HEAD"],
         check=True, capture_output=True, text=True,

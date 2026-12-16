@@ -1,19 +1,22 @@
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 from uuid import uuid4
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 from fastapi.responses import FileResponse
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from .db import Base, SessionLocal, engine, ensure_schema_compatibility
-from .models import AgentTurn, AgentTurnEvent, Conversation, ConversationMessage, ConversationTask, ExecutionApproval, MasterRun, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, Worker, utcnow
+from .models import AgentTurn, AgentTurnEvent, Conversation, ConversationMessage, ConversationTask, DeliveryReview, ExecutionApproval, MasterRun, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, Worker, utcnow
 from .execution_approval import router as execution_approval_router, _payload as execution_approval_payload
-from .repositories import router as repositories_router
-from .workspaces import TaskWorkspace, router as workspaces_router
+from .repositories import Repository, router as repositories_router
+from .workspaces import TaskWorkspace, _git_bin, _verify_registered_repository, _verify_worktree, router as workspaces_router
 from .schemas import AgentTurnEventRead, AgentTurnRead, ConversationCreate, ConversationMessageCreate, ConversationMessageRead, ConversationUpdate, ProjectCreate, ProjectUpdate, TaskCreate, TaskRead, TaskEventRead, WorkflowCreate
 
 Base.metadata.create_all(bind=engine)
@@ -1284,7 +1287,11 @@ def get_workspace_diff(task_id: str, path: str = Query(min_length=1, max_length=
             raise HTTPException(status_code=404, detail="任务不存在。")
         workspace = Path(task.workspace_path).resolve()
 
-    report_path = STORAGE / "tasks" / task_id / "workspace_changes.json"
+    task_storage_root = STORAGE / "tasks"
+    task_storage_dir = task_storage_root / task_id
+    report_path = task_storage_dir / "workspace_changes.json"
+    if any(item.is_symlink() for item in (task_storage_root, task_storage_dir, report_path)):
+        raise HTTPException(status_code=409, detail="任务报告存储路径包含符号链接，已阻止交付审查。")
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -1362,6 +1369,300 @@ def get_workspace_diff(task_id: str, path: str = Query(min_length=1, max_length=
         "truncated": truncated,
         "note": "Diff is the current workspace compared with HEAD; it can include edits that existed before the task.",
     }
+
+
+class DeliveryReviewSelection(BaseModel):
+    manifest_hash: str = Field(min_length=64, max_length=64)
+    selected_paths: list[str] = Field(max_length=500)
+
+
+def _delivery_git(root: Path, *args: str) -> bytes:
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_PROTOCOL_FROM_USER": "0",
+        "GIT_ALLOW_PROTOCOL": "file",
+        "LC_ALL": "C",
+    }
+    try:
+        result = subprocess.run(
+            [_git_bin(), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=10, check=False, shell=False, env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(status_code=422, detail="无法安全读取任务工作区的 Git 状态。") from exc
+    if result.returncode:
+        raise HTTPException(status_code=409, detail="任务工作区 Git 状态不可验证，请重新检查工作区。")
+    return result.stdout
+
+
+def _delivery_review_context(db, task_id: str):
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在。")
+    if task.status != "succeeded" or task.verification_status != "passed":
+        raise HTTPException(status_code=409, detail="只有执行成功且验证通过的任务可以进入交付审查。")
+    workspace = db.scalar(select(TaskWorkspace).where(TaskWorkspace.task_id == task_id))
+    if workspace is None or workspace.status != "ready":
+        raise HTTPException(status_code=409, detail="交付审查仅支持已就绪的托管工作区。")
+    repository = db.get(Repository, workspace.repository_id)
+    if repository is None or repository.status != "active":
+        raise HTTPException(status_code=409, detail="关联仓库不可用，无法进行交付审查。")
+    if (
+        workspace.owner_task_id != task.id
+        or workspace.task_id != task.id
+        or task.workspace_path != workspace.workspace_path
+    ):
+        raise HTTPException(status_code=409, detail="任务与托管工作区身份不匹配。")
+    try:
+        _verify_registered_repository(repository)
+        if not _verify_worktree(workspace, repository, require_base_head=False):
+            raise RuntimeError("managed worktree identity mismatch")
+        root = Path(workspace.workspace_path).resolve(strict=True)
+        head = _delivery_git(root, "rev-parse", "--verify", "HEAD").decode("ascii").strip()
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail="仓库或任务工作区身份校验失败；交付审查已阻止。") from exc
+    return task, workspace, repository, root, head
+
+
+def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
+    task, workspace, repository, root, head = _delivery_review_context(db, task_id)
+    report_path = STORAGE / "tasks" / task_id / "workspace_changes.json"
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=409, detail="任务变更报告尚不可用，暂不能生成交付清单。") from exc
+    if not isinstance(report, dict) or report.get("available") is not True:
+        raise HTTPException(status_code=409, detail="任务变更报告不可用，暂不能生成交付清单。")
+
+    changed = report.get("changed_during_task")
+    preexisting = report.get("preexisting_changes")
+    if not isinstance(changed, list) or not isinstance(preexisting, list):
+        raise HTTPException(status_code=409, detail="任务变更报告格式不完整，暂不能生成交付清单。")
+    changed_paths = {item for item in changed if isinstance(item, str)}
+    preexisting_paths = {item for item in preexisting if isinstance(item, str)}
+    paths = sorted(changed_paths | preexisting_paths)
+    if len(paths) > 500:
+        raise HTTPException(status_code=409, detail="任务变更文件超过 500 项，首版暂不支持生成交付清单。")
+    tracked = {
+        os.fsdecode(item) for item in _delivery_git(root, "ls-files", "-z").split(b"\0") if item
+    }
+    files = []
+    for raw in paths:
+        rel = PurePosixPath(raw)
+        if (
+            not raw or rel.is_absolute() or rel.as_posix() != raw
+            or any(part in {"", ".", ".."} for part in rel.parts)
+            or "\x00" in raw or raw.startswith(":")
+        ):
+            continue
+        candidate = root.joinpath(*rel.parts)
+        cursor = root
+        unsafe = False
+        missing = False
+        leaf_info = None
+        for index, part in enumerate(rel.parts):
+            cursor = cursor / part
+            try:
+                info = cursor.lstat()
+            except FileNotFoundError:
+                missing = True
+                if index != len(rel.parts) - 1:
+                    unsafe = True
+                break
+            except OSError:
+                unsafe = True
+                break
+            leaf_info = info
+            if stat.S_ISLNK(info.st_mode) or (index < len(rel.parts) - 1 and not stat.S_ISDIR(info.st_mode)):
+                unsafe = True
+                break
+        is_tracked = raw in tracked
+        exists = not missing and not unsafe
+        file_mode = stat.S_IMODE(leaf_info.st_mode) if exists and leaf_info is not None else None
+        file_size = leaf_info.st_size if exists and leaf_info is not None else 0
+        if unsafe:
+            files.append({
+                "path": raw, "change_type": "unsupported", "fingerprint": None,
+                "selectable": False, "excluded_reason": "路径包含符号链接或不安全的目录组件。",
+            })
+            continue
+        if not is_tracked and not exists:
+            continue
+        if is_tracked and not exists:
+            change_type, payload = "deleted", b"<deleted>"
+        elif exists and (not stat.S_ISREG(candidate.lstat().st_mode) or file_size > 1_000_000):
+            change_type, payload = "unsupported", b""
+        elif not is_tracked and exists:
+            change_type = "added"
+            try:
+                payload = candidate.read_bytes()
+            except OSError:
+                payload = b""
+                change_type = "unsupported"
+        else:
+            change_type = "modified"
+            try:
+                payload = candidate.read_bytes()
+            except OSError:
+                payload = b""
+                change_type = "unsupported"
+        reason = None
+        if raw in preexisting_paths:
+            reason = "任务开始前已有修改，默认排除，不纳入本次交付。"
+        elif change_type == "unsupported":
+            reason = "文件无法安全读取。"
+        elif change_type == "unsupported" and file_size > 1_000_000:
+            reason = "文件超过 1 MB，首版暂不支持。"
+        elif change_type == "unsupported":
+            reason = "仅支持普通文件；特殊文件或无法安全读取的文件不可交付。"
+        elif exists and (b"\x00" in payload):
+            change_type, reason = "unsupported", "二进制文件首版暂不支持。"
+        elif exists:
+            try:
+                payload.decode("utf-8")
+            except UnicodeDecodeError:
+                change_type, reason = "unsupported", "非 UTF-8 文件首版暂不支持。"
+        selectable = reason is None and raw in changed_paths and change_type in {"added", "modified", "deleted"}
+        files.append({
+            "path": raw,
+            "change_type": change_type,
+            "fingerprint": hashlib.sha256(payload + b"\\0mode:" + str(file_mode).encode("ascii")).hexdigest(),
+            "mode": file_mode,
+            "size_bytes": file_size,
+            "selectable": selectable,
+            "excluded_reason": reason,
+        })
+
+    manifest = {
+        "task_id": task.id,
+        "project_id": task.project_id,
+        "task_workspace_id": workspace.id,
+        "base_commit": workspace.base_commit,
+        "branch": workspace.branch_name,
+        "head": head,
+        "files": files,
+    }
+    encoded = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return manifest, hashlib.sha256(encoded).hexdigest(), workspace.id, workspace.branch_name, head
+
+
+def _delivery_review_payload(review: DeliveryReview, *, refresh_required: bool = False) -> dict:
+    selected = set(review.selected_paths or [])
+    files = []
+    for item in (review.manifest or {}).get("files", []):
+        files.append({**item, "selected": item.get("path") in selected})
+    return {
+        "exists": True,
+        "id": review.id,
+        "task_id": review.task_id,
+        "status": review.status,
+        "manifest_hash": review.manifest_hash,
+        "base_commit": review.base_commit,
+        "branch": review.expected_branch,
+        "head": review.expected_head,
+        "files": files,
+        "selected_paths": sorted(selected),
+        "selected_count": len(selected),
+        "refresh_required": refresh_required,
+        "updated_at": review.updated_at.isoformat() if review.updated_at else None,
+        "git_writes_performed": False,
+    }
+
+
+@app.post("/tasks/{task_id}/delivery-review", status_code=201)
+def create_delivery_review(task_id: str) -> dict:
+    with SessionLocal() as db:
+        task, workspace, repository, root, head = _delivery_review_context(db, task_id)
+        manifest, manifest_hash, workspace_id, branch_name, head = _delivery_manifest(db, task_id)
+        review = db.scalar(select(DeliveryReview).where(DeliveryReview.task_id == task_id))
+        if review is None:
+            review = DeliveryReview(
+                task_id=task.id, project_id=task.project_id, task_workspace_id=workspace_id,
+                status="reviewing", base_commit=workspace.base_commit,
+                expected_branch=branch_name, expected_head=head,
+                manifest_hash=manifest_hash, manifest=manifest, selected_paths=[],
+            )
+            db.add(review)
+        else:
+            review.status = "reviewing"
+            review.project_id = task.project_id
+            review.task_workspace_id = workspace_id
+            review.base_commit = workspace.base_commit
+            review.expected_branch = branch_name
+            review.expected_head = head
+            review.manifest_hash = manifest_hash
+            review.manifest = manifest
+            review.selected_paths = []
+            review.updated_at = utcnow()
+        db.commit()
+        db.refresh(review)
+        return _delivery_review_payload(review)
+
+
+@app.get("/tasks/{task_id}/delivery-review")
+def get_delivery_review(task_id: str) -> dict:
+    with SessionLocal() as db:
+        task = db.get(Task, task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在。")
+        review = db.scalar(select(DeliveryReview).where(DeliveryReview.task_id == task_id))
+        if review is None:
+            return {"exists": False, "task_id": task_id, "git_writes_performed": False}
+        manifest, current_hash, workspace_id, branch_name, head = _delivery_manifest(db, task_id)
+        stale = (
+            current_hash != review.manifest_hash
+            or workspace_id != review.task_workspace_id
+            or branch_name != review.expected_branch
+            or head != review.expected_head
+        )
+        if stale and review.status != "stale":
+            review.status = "stale"
+            review.selected_paths = []
+            review.updated_at = utcnow()
+            db.commit()
+            db.refresh(review)
+        return _delivery_review_payload(review, refresh_required=stale)
+
+
+@app.put("/tasks/{task_id}/delivery-review/selection")
+def update_delivery_review_selection(task_id: str, body: DeliveryReviewSelection) -> dict:
+    if len(set(body.selected_paths)) != len(body.selected_paths):
+        raise HTTPException(status_code=422, detail="交付文件列表不能包含重复路径。")
+    with SessionLocal() as db:
+        review = db.scalar(select(DeliveryReview).where(DeliveryReview.task_id == task_id))
+        if review is None:
+            raise HTTPException(status_code=404, detail="请先生成交付审查清单。")
+        manifest, current_hash, workspace_id, branch_name, head = _delivery_manifest(db, task_id)
+        if (
+            current_hash != review.manifest_hash
+            or workspace_id != review.task_workspace_id
+            or branch_name != review.expected_branch
+            or head != review.expected_head
+        ):
+            review.status = "stale"
+            review.selected_paths = []
+            review.updated_at = utcnow()
+            db.commit()
+            raise HTTPException(status_code=409, detail="工作区内容或 Git 状态已变化，原选择已失效。请重新生成审查清单。")
+        if review.status == "stale" or body.manifest_hash != review.manifest_hash:
+            raise HTTPException(status_code=409, detail="审查清单版本已失效，请重新生成。")
+        allowed = {
+            item["path"] for item in manifest["files"] if item.get("selectable") is True
+        }
+        if not set(body.selected_paths).issubset(allowed):
+            raise HTTPException(status_code=422, detail="只能选择当前清单中可交付的文件。")
+        review.selected_paths = sorted(body.selected_paths)
+        review.status = "reviewing"
+        review.updated_at = utcnow()
+        db.commit()
+        db.refresh(review)
+        return _delivery_review_payload(review)
 
 
 @app.get("/tasks/{task_id}/artifacts")

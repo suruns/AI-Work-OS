@@ -23,6 +23,12 @@ bash scripts/start-local.sh
 
 > **安全提醒：** Master Agent 的普通任务创建仍是只读 plan 模式。写入任务必须通过 `request_execution` 提交申请，并由用户在本机 Dashboard 明确批准。当前审批控制面仅适用于可信本机部署，不支持远程身份认证或多用户 RBAC。详见 [Phase 11.5 中文实施说明](docs/phase-11-5-implementation.md)。
 
+## 项目文档
+
+- [项目总控状态与路线图](docs/PROJECT-STATUS.md)：当前阶段、PR / CI / 本机验收状态和下一步计划。
+- [AI Work OS 总体架构：记忆管理与知识库](https://github.com/suruns/AI-Work-OS/blob/design/phase-12-6-task-delivery-git-integration/docs/AI-WORK-OS-ARCHITECTURE.md)：系统模块边界、Memory / Knowledge Base 设计及建议路线（规划中）。
+- [Phase 12.6 任务交付设计](https://github.com/suruns/AI-Work-OS/blob/design/phase-12-6-task-delivery-git-integration/docs/phase-12-6-task-delivery-design.md)：任务审查、选择性提交和 GitHub 发布的分阶段设计。
+
 ## 项目状态
 当前版本面向单一可信开发者的本机试运行环境。API 与 Worker 为独立进程，SQLite 用作任务存储。当前尚未提供用户身份认证、多用户隔离或生产环境加固。
 

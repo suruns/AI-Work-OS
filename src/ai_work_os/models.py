@@ -195,6 +195,24 @@ class ConversationTask(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class DeliveryReview(Base):
+    """Persisted, read-only review snapshot for one completed managed task."""
+    __tablename__ = "delivery_reviews"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    task_workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="reviewing", index=True)
+    base_commit: Mapped[str] = mapped_column(String(64), nullable=False)
+    expected_branch: Mapped[str] = mapped_column(String(255), nullable=False)
+    expected_head: Mapped[str] = mapped_column(String(64), nullable=False)
+    manifest_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    manifest: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    selected_paths: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class MCPToolInvocation(Base):
     """Durable idempotency record for a mutating MCP tool call within one AgentTurn."""
     __tablename__ = "mcp_tool_invocations"

@@ -433,3 +433,151 @@ def test_chat_task_board_restores_pending_running_and_completed_states_after_ref
     assert completed_card.locator(".task-card-status").inner_text() == "已成功"
     assert completed_card.get_by_text("验证：验证通过").count() == 1
 
+
+
+def test_chat_delivery_review_selection_and_refresh_are_read_only(dashboard):
+    page: Page = dashboard["page"]
+    base_url = dashboard["base_url"]
+    source = dashboard["workspace"] / "delivery-review-repo"
+    source.mkdir()
+    env = {
+        **__import__("os").environ,
+        "GIT_AUTHOR_NAME": "Delivery Review E2E",
+        "GIT_AUTHOR_EMAIL": "delivery-review-e2e@example.invalid",
+        "GIT_COMMITTER_NAME": "Delivery Review E2E",
+        "GIT_COMMITTER_EMAIL": "delivery-review-e2e@example.invalid",
+        "GIT_CONFIG_GLOBAL": __import__("os").devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    subprocess.run(["git", "init", "-b", "main", str(source)], check=True, capture_output=True, env=env)
+    (source / "README.md").write_text("baseline\\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(source), "add", "README.md"], check=True, capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(source), "commit", "-m", "baseline"], check=True, capture_output=True, env=env)
+    source_head = subprocess.run(
+        ["git", "-C", str(source), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+    page.goto(base_url, wait_until="domcontentloaded")
+    page.locator("#connection").filter(has_text="API 已连接").wait_for(timeout=10_000)
+    project_response = page.request.post(
+        base_url + "/projects",
+        data={"name": "交付审查 Chat E2E", "slug": "delivery-review-chat-e2e", "workspace_path": str(source)},
+    )
+    assert project_response.status == 201, project_response.text
+    project = project_response.json()
+    repository_response = page.request.post(
+        base_url + "/repositories", data={"name": "delivery-review-e2e", "path": str(source)},
+    )
+    assert repository_response.status == 201, repository_response.text
+    repository = repository_response.json()
+    attached = page.request.post(
+        base_url + "/projects/" + project["id"] + "/repositories",
+        data={"repository_id": repository["id"], "is_default": True},
+    )
+    assert attached.status == 201, attached.text
+
+    page.locator("#project-context").select_option(project["id"])
+    page.locator("#new-conversation").click()
+    page.wait_for_function("Boolean(activeConversationId)", timeout=10_000)
+    conversation_id = page.evaluate("activeConversationId")
+    task_response = page.request.post(
+        base_url + "/tasks",
+        data={
+            "project_id": project["id"], "title": "Chat delivery review",
+            "prompt": "生成交付审查文件。",
+            "workspace_path": str(source), "permission_mode": "plan",
+        },
+    )
+    assert task_response.status == 201, task_response.text
+    task = task_response.json()
+    workspace_response = page.request.post(
+        base_url + "/tasks/" + task["id"] + "/workspace",
+        data={"repository_id": repository["id"]},
+    )
+    assert workspace_response.status == 201, workspace_response.text
+    worktree = Path(workspace_response.json()["workspace_path"])
+    (worktree / "delivery.txt").write_text("delivery review content\\n", encoding="utf-8")
+    task_dir = dashboard["db_path"].parent / "storage" / "tasks" / task["id"]
+    task_dir.mkdir(parents=True)
+    (task_dir / "workspace_changes.json").write_text(json.dumps({
+        "available": True,
+        "changed_during_task": ["delivery.txt"],
+        "preexisting_changes": [],
+        "final_changes": ["delivery.txt"],
+    }), encoding="utf-8")
+
+    engine = create_engine(f"sqlite:///{dashboard['db_path']}")
+    try:
+        with Session(engine) as db:
+            record = db.get(Task, task["id"])
+            record.status = "succeeded"
+            record.verification_status = "passed"
+            db.add(ConversationTask(conversation_id=conversation_id, task_id=task["id"]))
+            db.commit()
+    finally:
+        engine.dispose()
+
+    branch_before = subprocess.run(
+        ["git", "-C", str(worktree), "branch", "--show-current"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    head_before = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#connection").filter(has_text="API 已连接").wait_for(timeout=10_000)
+    card = page.locator(".task-card").filter(has_text="Chat delivery review")
+    card.wait_for(timeout=10_000)
+    card.get_by_role("button", name="生成交付审查").click()
+    review = card.locator(".delivery-review")
+    review.wait_for(timeout=10_000)
+    checkbox = review.locator('input[type="checkbox"][data-delivery-path="delivery.txt"]')
+    assert checkbox.is_checked() is False
+    checkbox.check()
+    page.wait_for_function(
+        """async (taskId) => {
+          const response = await fetch('/tasks/' + taskId + '/delivery-review');
+          const review = await response.json();
+          return review.selected_paths.includes('delivery.txt');
+        }""",
+        arg=task["id"],
+        timeout=10_000,
+    )
+    review.get_by_role("button", name="查看 diff").click()
+    review.locator("pre").filter(has_text="delivery review content").wait_for(timeout=10_000)
+    card.get_by_role("button", name="查看交付审查").click()
+    assert card.locator('input[type="checkbox"][data-delivery-path="delivery.txt"]').is_checked()
+
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#connection").filter(has_text="API 已连接").wait_for(timeout=10_000)
+    card = page.locator(".task-card").filter(has_text="Chat delivery review")
+    review = card.locator(".delivery-review")
+    review.wait_for(timeout=10_000)
+    assert review.locator('input[type="checkbox"][data-delivery-path="delivery.txt"]').is_checked()
+    assert subprocess.run(
+        ["git", "-C", str(source), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip() == source_head
+    assert subprocess.run(
+        ["git", "-C", str(source), "branch", "--show-current"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip() == "main"
+    assert subprocess.run(
+        ["git", "-C", str(source), "status", "--porcelain"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip() == ""
+    assert subprocess.run(
+        ["git", "-C", str(worktree), "branch", "--show-current"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip() == branch_before
+    assert subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip() == head_before
+    assert subprocess.run(
+        ["git", "-C", str(worktree), "diff", "--cached", "--name-only"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip() == ""

@@ -5,7 +5,7 @@
 **截至 2026-12-16：Phase 12.6A 已实现并通过 GitHub CI 与用户本机验收；12.6B / 12.6C 尚未开始。**
 
 - 设计分支：`design/phase-12-6-task-delivery-git-integration`。
-- 实施分支：`feat/phase-12-6a-delivery-review`，对应 [PR #46](https://github.com/suruns/AI-Work-OS/pull/46)，head `188f708f1c2906a9d16b33a6ef73ab0384aac736`。
+- 实施分支：`feat/phase-12-6a-delivery-review`，对应 [PR #46](https://github.com/suruns/AI-Work-OS/pull/46)，功能代码验收 commit `188f708f1c2906a9d16b33a6ef73ab0384aac736`；后续 PR #46 追加了 docs-only 项目状态与验收记录提交。
 - 依赖：Phase 12.5 的 ConversationTask、Chat 任务卡片、TaskWorkspace、workspace changes / diff API；Phase 12.5 实施分支为 `feat/phase-12-5-chat-task-lifecycle`。
 - Phase 12.6A：代码完成；GitHub Actions Run #1460 全部通过；用户本机验收 `6 passed, 6 deselected, EXIT=0`。PR #46 保持 Draft、未合并，等待后续独立审查/集成决策。
 - Phase 12.6B：待开发（选择文件后预览并执行安全的本地 task-branch commit）。
@@ -237,6 +237,6 @@ Phase 12.6A 已按以下决策实现并通过本机验收：
 
 ### 当前 Git 状态与边界
 
-- PR #46 保持 Draft、开放、未合并。
+- PR #46 保持 Draft、开放、未合并；后续 docs-only commits 推进了 PR head，文档提交对应的最新 CI 需单独查看 PR Checks。
 - 本次本机验收未执行 Git 写操作；用户报告 `main`、本机服务均未改动。
 - Phase 12.6A 仅生成 / 持久化只读审查清单和用户选择；不执行 `git add`、commit、push 或 PR 创建。

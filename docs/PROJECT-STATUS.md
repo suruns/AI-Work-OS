@@ -59,7 +59,7 @@ AI Work OS 是面向 CLI 编程 Agent 的项目级工作控制台。目标是在
 | Phase 12.4 | 真实 MCP → managed workspace → approval → Worker → Master summary | 本机真实验收通过；PR 未合并 | [PR #44](https://github.com/suruns/AI-Work-OS/pull/44) |
 | Phase 12.5 | Chat 任务生命周期、审批、证据与刷新恢复 | 本机真实验收通过；PR 未合并 | [PR #45](https://github.com/suruns/AI-Work-OS/pull/45) |
 | Phase 12.6A | 只读任务交付审查 | **本机验收通过**；PR 保持 Draft | [PR #46](https://github.com/suruns/AI-Work-OS/pull/46) |
-| Phase 12.6B | 选择性本地 commit | 待开发 | [Phase 12.6 设计](phase-12-6-task-delivery-design.md) |
+| Phase 12.6B | 选择性本地 commit | 待开发 | [Phase 12.6 设计](https://github.com/suruns/AI-Work-OS/blob/design/phase-12-6-task-delivery-git-integration/docs/phase-12-6-task-delivery-design.md) |
 | Phase 12.6C | 安全 push 与创建 GitHub PR | 待开发 | [Phase 12.6 设计](phase-12-6-task-delivery-design.md) |
 | 后续稳定化 | 端到端真实工作、恢复、备份、安全与可运维性 | 待规划 / 持续验收 | 本文后续更新 |
 

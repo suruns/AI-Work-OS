@@ -1465,6 +1465,7 @@ def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
         cursor = root
         unsafe = False
         missing = False
+        leaf_info = None
         for index, part in enumerate(rel.parts):
             cursor = cursor / part
             try:
@@ -1477,13 +1478,14 @@ def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
             except OSError:
                 unsafe = True
                 break
+            leaf_info = info
             if stat.S_ISLNK(info.st_mode) or (index < len(rel.parts) - 1 and not stat.S_ISDIR(info.st_mode)):
                 unsafe = True
                 break
         is_tracked = raw in tracked
-        exists = not missing and candidate.exists()
-        file_mode = stat.S_IMODE(candidate.lstat().st_mode) if exists else None
-        file_size = candidate.stat().st_size if exists else 0
+        exists = not missing and not unsafe
+        file_mode = stat.S_IMODE(leaf_info.st_mode) if exists and leaf_info is not None else None
+        file_size = leaf_info.st_size if exists and leaf_info is not None else 0
         if unsafe:
             files.append({
                 "path": raw, "change_type": "unsupported", "fingerprint": None,

@@ -73,14 +73,15 @@ AI Work OS 是面向 CLI 编程 Agent 的项目级工作控制台。目标是在
 | [#45](https://github.com/suruns/AI-Work-OS/pull/45) | Phase 12.5 Chat task lifecycle | Open、未合并；用户报告真实 CLI + Bubblewrap 验收通过 |
 | [#46](https://github.com/suruns/AI-Work-OS/pull/46) | Phase 12.6A read-only task delivery review | Open、Draft、未合并；head `188f708f1c2906a9d16b33a6ef73ab0384aac736`；GitHub CI 和用户本机验收均通过 |
 
-PR #46 当前 base 为 `feat/phase-12-5-chat-task-lifecycle`，head 为 `feat/phase-12-6a-delivery-review`。它不是直接面向 `main` 的合并请求。Phase 12.4 / 12.5 / 12.6A 的代码集成仍需按依赖顺序审查和处理。
+PR #46 当前 base 为 `feat/phase-12-5-chat-task-lifecycle`，head 分支为 `feat/phase-12-6a-delivery-review`。原功能代码验收 head 为 `188f708f1c2906a9d16b33a6ef73ab0384aac736`；随后新增了项目总控、实施验收和 README 文档入口等 docs-only commits，因此 PR head 已推进到后续文档提交。Run #1460 对功能代码验收 head 全部通过；文档同步提交会触发新的 CI，最新提交的 CI 状态应以 PR Checks 页面为准。它不是直接面向 `main` 的合并请求。Phase 12.4 / 12.5 / 12.6A 的代码集成仍需按依赖顺序审查和处理。
 
 ## 5. 最近一次验收证据：Phase 12.6A（2026-12-16）
 
 ### GitHub CI
 
-- PR #46 head：`188f708f1c2906a9d16b33a6ef73ab0384aac736`。
+- Phase 12.6A 功能代码验收 head：`188f708f1c2906a9d16b33a6ef73ab0384aac736`。
 - GitHub Actions Run #1460 的 `test` job：**SUCCESS**。
+- 后续文档同步 commits 更新了 PR #46 head；这些 docs-only commits 触发的新 CI 正在运行，不能把 Run #1460 的结果误标为最新文档 head 的 CI 结果。
 - API / unit、Execution Approval 专项、Phase 11.6 Goal Orchestration、Dashboard E2E 连续三轮均通过。
 
 ### 用户本机验收

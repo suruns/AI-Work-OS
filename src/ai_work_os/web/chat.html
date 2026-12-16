@@ -188,8 +188,11 @@ async function handleTaskBoardClick(event){
  if(reviewButton){
   const taskId=reviewButton.dataset.deliveryReview||reviewButton.dataset.deliveryRefresh;
   reviewButton.disabled=true;
-  try{const review=await api("/tasks/"+encodeURIComponent(taskId)+"/delivery-review",{method:"POST",body:"{}"});deliveryReviews.set(taskId,review);renderConversationTasks()}
-  catch(e){setError("生成交付审查失败："+e.message);reviewButton.disabled=false}
+  try{
+   const existing=deliveryReviews.get(taskId),refresh=Boolean(reviewButton.dataset.deliveryRefresh)||!existing||!existing.exists;
+   const review=await api("/tasks/"+encodeURIComponent(taskId)+"/delivery-review",refresh?{method:"POST",body:"{}"}:{method:"GET"});
+   deliveryReviews.set(taskId,review);renderConversationTasks();
+  }catch(e){setError("读取交付审查失败："+e.message);reviewButton.disabled=false}
   return;
  }
  const deliveryDiff=event.target.closest("[data-delivery-diff]");

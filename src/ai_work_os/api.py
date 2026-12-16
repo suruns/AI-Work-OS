@@ -1287,7 +1287,11 @@ def get_workspace_diff(task_id: str, path: str = Query(min_length=1, max_length=
             raise HTTPException(status_code=404, detail="任务不存在。")
         workspace = Path(task.workspace_path).resolve()
 
-    report_path = STORAGE / "tasks" / task_id / "workspace_changes.json"
+    task_storage_root = STORAGE / "tasks"
+    task_storage_dir = task_storage_root / task_id
+    report_path = task_storage_dir / "workspace_changes.json"
+    if any(item.is_symlink() for item in (task_storage_root, task_storage_dir, report_path)):
+        raise HTTPException(status_code=409, detail="任务报告存储路径包含符号链接，已阻止交付审查。")
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -1443,6 +1447,8 @@ def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
     changed_paths = {item for item in changed if isinstance(item, str)}
     preexisting_paths = {item for item in preexisting if isinstance(item, str)}
     paths = sorted(changed_paths | preexisting_paths)
+    if len(paths) > 500:
+        raise HTTPException(status_code=409, detail="任务变更文件超过 500 项，首版暂不支持生成交付清单。")
     tracked = {
         os.fsdecode(item) for item in _delivery_git(root, "ls-files", "-z").split(b"\0") if item
     }
@@ -1477,6 +1483,7 @@ def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
         is_tracked = raw in tracked
         exists = not missing and candidate.exists()
         file_mode = stat.S_IMODE(candidate.lstat().st_mode) if exists else None
+        file_size = candidate.stat().st_size if exists else 0
         if unsafe:
             files.append({
                 "path": raw, "change_type": "unsupported", "fingerprint": None,
@@ -1487,6 +1494,8 @@ def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
             continue
         if is_tracked and not exists:
             change_type, payload = "deleted", b"<deleted>"
+        elif exists and (not stat.S_ISREG(candidate.lstat().st_mode) or file_size > 1_000_000):
+            change_type, payload = "unsupported", b""
         elif not is_tracked and exists:
             change_type = "added"
             try:
@@ -1506,8 +1515,10 @@ def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
             reason = "任务开始前已有修改，默认排除，不纳入本次交付。"
         elif change_type == "unsupported":
             reason = "文件无法安全读取。"
-        elif exists and len(payload) > 1_000_000:
-            change_type, reason = "unsupported", "文件超过 1 MB，首版暂不支持。"
+        elif change_type == "unsupported" and file_size > 1_000_000:
+            reason = "文件超过 1 MB，首版暂不支持。"
+        elif change_type == "unsupported":
+            reason = "仅支持普通文件；特殊文件或无法安全读取的文件不可交付。"
         elif exists and (b"\x00" in payload):
             change_type, reason = "unsupported", "二进制文件首版暂不支持。"
         elif exists:
@@ -1521,7 +1532,7 @@ def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
             "change_type": change_type,
             "fingerprint": hashlib.sha256(payload + b"\\0mode:" + str(file_mode).encode("ascii")).hexdigest(),
             "mode": file_mode,
-            "size_bytes": len(payload) if exists else 0,
+            "size_bytes": file_size,
             "selectable": selectable,
             "excluded_reason": reason,
         })

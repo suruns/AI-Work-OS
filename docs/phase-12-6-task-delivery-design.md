@@ -240,3 +240,8 @@ Phase 12.6A 已按以下决策实现并通过本机验收：
 - PR #46 保持 Draft、开放、未合并；后续 docs-only commits 推进了 PR head，文档提交对应的最新 CI 需单独查看 PR Checks。
 - 本次本机验收未执行 Git 写操作；用户报告 `main`、本机服务均未改动。
 - Phase 12.6A 仅生成 / 持久化只读审查清单和用户选择；不执行 `git add`、commit、push 或 PR 创建。
+
+
+## 11. 与 AI Work OS 总体架构的关系
+
+Memory Management、Knowledge Base 和 Agent Knowledge Integration 属于后续横向基础能力，独立架构见 [AI Work OS 总体架构：记忆管理与知识库](AI-WORK-OS-ARCHITECTURE.md)。这些能力目前仅处于规划阶段，不属于 Phase 12.6 的实现范围，也不应阻塞 12.6A / 12.6B / 12.6C 的任务交付闭环。Phase 12.6 的审查结果和用户确认的设计决策未来可作为知识沉淀来源，但不得自动升级为已确认记忆或知识。

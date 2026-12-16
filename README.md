@@ -26,6 +26,7 @@ bash scripts/start-local.sh
 ## 项目文档
 
 - [项目总控状态与路线图](docs/PROJECT-STATUS.md)：当前阶段、PR / CI / 本机验收状态和下一步计划。
+- [AI Work OS 总体架构：记忆管理与知识库](https://github.com/suruns/AI-Work-OS/blob/design/phase-12-6-task-delivery-git-integration/docs/AI-WORK-OS-ARCHITECTURE.md)：系统模块边界、Memory / Knowledge Base 设计及建议路线（规划中）。
 - [Phase 12.6 任务交付设计](https://github.com/suruns/AI-Work-OS/blob/design/phase-12-6-task-delivery-git-integration/docs/phase-12-6-task-delivery-design.md)：任务审查、选择性提交和 GitHub 发布的分阶段设计。
 
 ## 项目状态

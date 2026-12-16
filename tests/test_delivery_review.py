@@ -154,6 +154,31 @@ def test_delivery_review_invalidates_selection_when_file_changes(tmp_path, monke
     assert refreshed.json()["status"] == "stale"
     assert refreshed.json()["refresh_required"] is True
     assert refreshed.json()["selected_paths"] == []
+    stale_selection = client.put(
+        f"/tasks/{task_id}/delivery-review/selection",
+        json={"manifest_hash": review["manifest_hash"], "selected_paths": ["new.txt"]},
+    )
+    assert stale_selection.status_code == 409
+
+
+def test_delivery_review_rejects_symlink_files_without_following_targets(tmp_path, monkeypatch):
+    task_id, _, workspace, storage = _ready_task(tmp_path, monkeypatch)
+    outside = tmp_path / "outside-secret.txt"
+    outside.write_text("must not be read\\n", encoding="utf-8")
+    (workspace / "linked.txt").symlink_to(outside)
+    report_path = storage / "tasks" / task_id / "workspace_changes.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["changed_during_task"].append("linked.txt")
+    report["final_changes"].append("linked.txt")
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+
+    created = client.post(f"/tasks/{task_id}/delivery-review", json={})
+    assert created.status_code == 201, created.text
+    linked = next(item for item in created.json()["files"] if item["path"] == "linked.txt")
+    assert linked["selectable"] is False
+    assert linked["fingerprint"] is None
+    assert "符号链接" in linked["excluded_reason"]
+    assert "must not be read" not in json.dumps(created.json(), ensure_ascii=False)
 
 
 def test_delivery_review_requires_verified_success_and_managed_workspace(tmp_path, monkeypatch):

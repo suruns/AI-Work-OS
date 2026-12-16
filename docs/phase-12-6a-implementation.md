@@ -35,7 +35,7 @@
 
 ### GitHub CI
 
-- PR #46 head：`188f708f1c2906a9d16b33a6ef73ab0384aac736`。
+- Phase 12.6A 功能代码验收 head：`188f708f1c2906a9d16b33a6ef73ab0384aac736`。后续文档同步 commits 推进了 PR #46 的最新 head；Run #1460 对上述功能代码 head 全部通过。
 - Actions Run #1460：job `test` **SUCCESS**。
 - API / unit、Execution Approval 专项、Phase 11.6 Goal Orchestration、Dashboard E2E 连续三轮全部通过。
 
@@ -57,7 +57,7 @@ EXIT=0
 
 ### Git 与运行环境边界
 
-- 用户确认 PR #46 head 仍为 `188f708`，CI `test` 为 SUCCESS，PR 保持 Draft、未合并。
+- 用户在文档同步前确认 PR #46 功能代码 head 为 `188f708`，CI `test` 为 SUCCESS，PR 保持 Draft、未合并。随后仅增加文档记录和 README 入口，PR head 因 docs-only commits 推进；最新文档 head 的 CI 状态需以 PR Checks 页面为准。
 - 用户确认 `main` 和本机服务未动；本次验收未开启 Git 写操作。
 - Phase 12.6A 只读，不执行 `git add`、commit、push、PR 创建或 merge。
 

@@ -26,7 +26,7 @@ bash scripts/start-local.sh
 ## 项目文档
 
 - [项目总控状态与路线图](docs/PROJECT-STATUS.md)：当前阶段、PR / CI / 本机验收状态和下一步计划。
-- [Phase 12.6 任务交付设计](docs/phase-12-6-task-delivery-design.md)：任务审查、选择性提交和 GitHub 发布的分阶段设计。
+- [Phase 12.6 任务交付设计](https://github.com/suruns/AI-Work-OS/blob/design/phase-12-6-task-delivery-git-integration/docs/phase-12-6-task-delivery-design.md)：任务审查、选择性提交和 GitHub 发布的分阶段设计。
 
 ## 项目状态
 当前版本面向单一可信开发者的本机试运行环境。API 与 Worker 为独立进程，SQLite 用作任务存储。当前尚未提供用户身份认证、多用户隔离或生产环境加固。

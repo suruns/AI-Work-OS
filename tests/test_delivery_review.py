@@ -101,6 +101,7 @@ def _ready_task(tmp_path: Path, monkeypatch):
 def test_delivery_review_defaults_unselected_and_persists_selection(tmp_path, monkeypatch):
     task_id, source, workspace, storage = _ready_task(tmp_path, monkeypatch)
     before_head = _git(workspace, "rev-parse", "HEAD")
+    before_source_head = _git(source, "rev-parse", "HEAD")
     before_branch = _git(workspace, "branch", "--show-current")
     before_index = _git(workspace, "diff", "--cached", "--name-only")
 
@@ -130,7 +131,7 @@ def test_delivery_review_defaults_unselected_and_persists_selection(tmp_path, mo
     assert _git(workspace, "rev-parse", "HEAD") == before_head
     assert _git(workspace, "branch", "--show-current") == before_branch
     assert _git(workspace, "diff", "--cached", "--name-only") == before_index == ""
-    assert _git(source, "rev-parse", "HEAD") == _git(source, "rev-parse", "HEAD")
+    assert _git(source, "rev-parse", "HEAD") == before_source_head
 
 
 def test_delivery_review_invalidates_selection_when_file_changes(tmp_path, monkeypatch):

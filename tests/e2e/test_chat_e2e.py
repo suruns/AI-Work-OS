@@ -562,6 +562,14 @@ def test_chat_delivery_review_selection_and_refresh_are_read_only(dashboard):
         check=True, capture_output=True, text=True,
     ).stdout.strip() == source_head
     assert subprocess.run(
+        ["git", "-C", str(source), "branch", "--show-current"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip() == "main"
+    assert subprocess.run(
+        ["git", "-C", str(source), "status", "--porcelain"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip() == ""
+    assert subprocess.run(
         ["git", "-C", str(worktree), "branch", "--show-current"],
         check=True, capture_output=True, text=True,
     ).stdout.strip() == branch_before

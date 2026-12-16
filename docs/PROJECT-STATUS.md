@@ -137,7 +137,32 @@ PR #46 当前 base 为 `feat/phase-12-5-chat-task-lifecycle`，head 分支为 `f
 - 明确本机可信部署、网络访问和凭据管理边界。
 - 评估认证、多用户隔离、远程访问和生产加固；在完成前不宣称生产就绪。
 
-## 7. 工程约束与验收规则
+## 7. 后续总体架构：Memory 与 Knowledge Base
+
+当前系统已有持久化对话、AgentTurn / Master Agent 会话连续性、任务事件、产物和项目上下文；这些是记忆与知识管理的基础数据来源，但**不等于已经实现长期记忆或知识库**。
+
+已建立独立的总体架构规划文档：[AI Work OS 总体架构：记忆管理与知识库](https://github.com/suruns/AI-Work-OS/blob/design/phase-12-6-task-delivery-git-integration/docs/AI-WORK-OS-ARCHITECTURE.md)。
+
+| 模块 | 目标 | 状态 |
+|---|---|---|
+| Memory Management | 用户 / 项目记忆、提取建议、确认、冲突合并、生命周期、来源追溯 | 架构规划，未实现 |
+| Knowledge Base | 文档导入、版本、解析、切片、全文 / 语义检索、原文引用 | 架构规划，未实现 |
+| Context Assembly | Agent 运行前按 scope 组装有限上下文，并记录检索来源 | 架构规划，未实现 |
+| Agent Knowledge Integration | Master 检索、Worker 最小上下文、任务后知识提议 | 架构规划，未实现 |
+
+建议后续路线（暂定，尚未批准排期）：
+- Phase 13：Memory Management，优先建立项目级记忆及来源可追溯的治理闭环。
+- Phase 14：Knowledge Base，先实现 Markdown / TXT / 代码文档的解析、版本和全文检索，再逐步增加向量检索及 PDF / DOCX。
+- Phase 15：Agent Knowledge Integration，统一上下文组装、检索审计和任务后知识沉淀建议。
+
+设计边界：
+- Memory 保存精炼、可操作的长期上下文；Knowledge Base 保存原始资料、版本和可回源证据，两者不能混为一谈。
+- 项目数据默认按项目隔离；不允许跨项目默认共享。
+- Agent 产出不自动成为事实；重要记忆和知识更新需有来源、审核或明确规则。
+- 检索结果必须携带原始来源与定位；知识库内容一律视为不可信输入，不能覆盖系统策略或触发工具执行。
+- 以上是规划，不属于当前已实现功能，也不应阻塞 Phase 12.6 的交付闭环。
+
+## 8. 工程约束与验收规则
 
 所有后续阶段遵循：
 
@@ -152,9 +177,10 @@ PR #46 当前 base 为 `feat/phase-12-5-chat-task-lifecycle`，head 分支为 `f
 9. 每次验收记录准确的 branch、commit SHA、命令、退出码、测试摘要、警告和环境边界。
 10. 文档不得把“计划 / 设计 / CI 通过”写成“本机真实验收通过”。
 
-## 8. 文档维护规则
+## 9. 文档维护规则
 
 - 本文 `docs/PROJECT-STATUS.md` 是项目总进度入口。
+- 总体产品架构规划集中记录在 `docs/AI-WORK-OS-ARCHITECTURE.md`；Memory / Knowledge 实施前必须先更新其阶段设计与验收标准。
 - 各 Phase 设计文档记录目标、架构决策、安全边界和验收标准。
 - 各 Phase 实施文档记录代码落点、API / 数据模型、测试和本机验收证据。
 - PR 描述记录该 PR 的变更范围、base/head、CI 和用户验收状态。

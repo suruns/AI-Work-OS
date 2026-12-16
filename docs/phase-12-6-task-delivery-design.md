@@ -2,13 +2,17 @@
 
 ## 状态与基线
 
-- 状态：设计稿，尚未实现。
+**截至 2026-12-16：Phase 12.6A 已实现并通过 GitHub CI 与用户本机验收；12.6B / 12.6C 尚未开始。**
+
 - 设计分支：`design/phase-12-6-task-delivery-git-integration`。
-- 基线：Phase 12.5 PR #45 最新验收 head `6a7db9bc099774f10759a7b639b66636084f6b00`。
-- 依赖：Phase 12.5 的 ConversationTask、Chat 任务卡片、TaskWorkspace、workspace changes / diff API。
+- 实施分支：`feat/phase-12-6a-delivery-review`，对应 [PR #46](https://github.com/suruns/AI-Work-OS/pull/46)，head `188f708f1c2906a9d16b33a6ef73ab0384aac736`。
+- 依赖：Phase 12.5 的 ConversationTask、Chat 任务卡片、TaskWorkspace、workspace changes / diff API；Phase 12.5 实施分支为 `feat/phase-12-5-chat-task-lifecycle`。
+- Phase 12.6A：代码完成；GitHub Actions Run #1460 全部通过；用户本机验收 `6 passed, 6 deselected, EXIT=0`。PR #46 保持 Draft、未合并，等待后续独立审查/集成决策。
+- Phase 12.6B：待开发（选择文件后预览并执行安全的本地 task-branch commit）。
+- Phase 12.6C：待开发（独立授权的分支推送与 GitHub PR 创建）。
 - 本阶段不自动合并 PR，不直接改写用户源仓库工作区，不让 Worker 自行 push 或创建 PR。
 
-> 该设计分支暂时基于尚未合并的 Phase 12.5 PR #45。Phase 12.5 合并前，不应把本分支合并到 main；实施分支应在依赖关系明确后从集成基线创建。
+> PR #45（Phase 12.5）仍是开放且未合并的依赖 PR；PR #46 以 Phase 12.5 实施分支为 base。不要将这些分支直接合并到 `main`，除非依赖关系、审查与集成顺序已明确并得到授权。
 
 ## 1. 目标
 
@@ -142,7 +146,7 @@ Commit 完成后才显示“推送分支 / 创建 PR”。如果当前没有可�
 
 ## 7. 分阶段实施
 
-### Phase 12.6A — Read-only Delivery Review（首个 MVP）
+### Phase 12.6A — Read-only Delivery Review（已实现 / 已验收）
 
 范围：
 - Delivery / DeliveryFile 持久化审查记录；
@@ -160,7 +164,7 @@ Commit 完成后才显示“推送分支 / 创建 PR”。如果当前没有可�
 - Chat 刷新后恢复同一 manifest 和选择状态；
 - 单元/API 与浏览器 E2E 连续三轮通过。
 
-### Phase 12.6B — Selective Local Commit
+### Phase 12.6B — Selective Local Commit（待开发）
 
 范围：
 - 提交预览、短时 preview hash、幂等 commit；
@@ -176,7 +180,7 @@ Commit 完成后才显示“推送分支 / 创建 PR”。如果当前没有可�
 - 失败时不执行 reset/clean 等破坏性自动恢复；
 - 使用临时 Git 仓库进行真实 Git 集成测试。
 
-### Phase 12.6C — Publish Branch and Create PR（独立授权）
+### Phase 12.6C — Publish Branch and Create PR（待开发 / 独立授权）
 
 范围：
 - 可选 GitHub provider adapter；
@@ -200,12 +204,39 @@ Commit 完成后才显示“推送分支 / 创建 PR”。如果当前没有可�
 - 多任务 workspace 合并、跨仓库 cherry-pick、复杂冲突解决。
 - 自动修复提交失败或通过强制推送覆盖远端历史。
 
-## 9. 开工前决策
+## 9. 已确认的实施决策
 
-实现 Phase 12.6A 前需确认：
+Phase 12.6A 已按以下决策实现并通过本机验收：
 1. 首个 MVP 是否严格只做只读 Delivery Review（建议是）。
 2. 任务期间的 pre-existing changes 是全部排除，还是允许用户显式纳入（建议默认排除，用户可单独选择并二次确认）。
 3. 是否把二进制、symlink、submodule、rename 在首版全部标为不可交付（建议是）。
 4. Phase 12.6C 的 GitHub 凭据来源：优先使用独立 GitHub App / OAuth provider，不把 token 交给 Claude Code 或 Worker。
 
-建议默认决策：先实现 12.6A，只读审查；通过真实 E2E 后再实现 12.6B；最后单独设计并授权 12.6C。
+后续顺序保持：先完成 12.6B 的真实 Git 集成验收，再独立实现并授权 12.6C。12.6C 不得继承 Worker 的执行授权，不得自动 merge。
+
+
+## 10. Phase 12.6A 验收记录（2026-12-16）
+
+### GitHub CI
+
+- PR：[#46 — feat: Phase 12.6A read-only task delivery review](https://github.com/suruns/AI-Work-OS/pull/46)
+- Head：`188f708f1c2906a9d16b33a6ef73ab0384aac736`
+- GitHub Actions Run #1460：job `test` **SUCCESS**。
+- API / unit、Execution Approval 专项、Phase 11.6 Goal Orchestration、Dashboard E2E 连续三轮全部通过。
+
+### 用户本机验收
+
+- 独立 worktree：`/tmp/awos-phase-12-6a-188f708`。
+- 临时数据库 / storage：`/tmp/awos-phase-12-6a.xKpfnf`。
+- 命令使用 `-k delivery_review` 定向执行。
+- 结果：**6 passed, 6 deselected, 1 warning in 7.32s；EXIT=0**。
+- 6 个通过项：5 个 `tests/test_delivery_review.py` 用例 + 1 个 Chat 浏览器 E2E（`test_chat_delivery_review_selection_and_refresh_are_read_only`）。
+- 覆盖默认不选中与选择持久化、文件变化后旧选择失效、manifest 外选择拒绝、符号链接不跟随读取、成功且验证通过 + managed workspace 门禁、Chat diff 与刷新恢复，以及源仓库 / task branch 只读。
+- 6 个 deselected 是被 `-k delivery_review` 排除的其他 Chat E2E，不是失败或错误。
+- Starlette 对 `httpx` / TestClient 的 deprecation warning 为非阻断警告。
+
+### 当前 Git 状态与边界
+
+- PR #46 保持 Draft、开放、未合并。
+- 本次本机验收未执行 Git 写操作；用户报告 `main`、本机服务均未改动。
+- Phase 12.6A 仅生成 / 持久化只读审查清单和用户选择；不执行 `git add`、commit、push 或 PR 创建。

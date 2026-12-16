@@ -1476,6 +1476,7 @@ def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
                 break
         is_tracked = raw in tracked
         exists = not missing and candidate.exists()
+        file_mode = stat.S_IMODE(candidate.lstat().st_mode) if exists else None
         if unsafe:
             files.append({
                 "path": raw, "change_type": "unsupported", "fingerprint": None,
@@ -1518,7 +1519,8 @@ def _delivery_manifest(db, task_id: str) -> tuple[dict, str, str, str, str]:
         files.append({
             "path": raw,
             "change_type": change_type,
-            "fingerprint": hashlib.sha256(payload).hexdigest(),
+            "fingerprint": hashlib.sha256(payload + b"\\0mode:" + str(file_mode).encode("ascii")).hexdigest(),
+            "mode": file_mode,
             "size_bytes": len(payload) if exists else 0,
             "selectable": selectable,
             "excluded_reason": reason,

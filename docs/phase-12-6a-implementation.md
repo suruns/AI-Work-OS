@@ -31,6 +31,34 @@
 - 不触碰源仓库 checkout 的 branch、HEAD、index 或 worktree。
 - 不合并到 main；此 PR 以 Phase 12.5 分支为 base，待独立审查。
 
-## 测试
+## 测试与验收
+
+### GitHub CI
+
+- PR #46 head：`188f708f1c2906a9d16b33a6ef73ab0384aac736`。
+- Actions Run #1460：job `test` **SUCCESS**。
+- API / unit、Execution Approval 专项、Phase 11.6 Goal Orchestration、Dashboard E2E 连续三轮全部通过。
+
+### 用户本机验收（2026-12-16）
+
+- 独立 worktree：`/tmp/awos-phase-12-6a-188f708`，PR #46 head `188f708`。
+- 临时目录：`/tmp/awos-phase-12-6a.xKpfnf`，用于隔离数据库 / storage。
+- 运行结果：
+
+```text
+6 passed, 6 deselected, 1 warning in 7.32s
+EXIT=0
+```
+
+- 6 个通过项由 5 个 `tests/test_delivery_review.py` 用例和 1 个 Chat 浏览器 E2E 组成：`test_chat_delivery_review_selection_and_refresh_are_read_only`。
+- 覆盖默认不选中与选择持久化、文件变化后旧选择失效、manifest 外选择拒绝、符号链接不跟随读取、成功且验证通过 + managed workspace 门禁、Chat diff 与刷新恢复，以及源仓库 / task branch 只读。
+- 6 个 deselected 是 `-k delivery_review` 将其他无关 Chat E2E 排除，不代表失败。
+- Starlette 关于 `httpx` 与 `starlette.testclient` 的 deprecation warning 是非阻断警告。
+
+### Git 与运行环境边界
+
+- 用户确认 PR #46 head 仍为 `188f708`，CI `test` 为 SUCCESS，PR 保持 Draft、未合并。
+- 用户确认 `main` 和本机服务未动；本次验收未开启 Git 写操作。
+- Phase 12.6A 只读，不执行 `git add`、commit、push、PR 创建或 merge。
 
 `tests/test_delivery_review.py` 覆盖默认未选中、选择持久化、pre-existing 排除、路径穿越过滤、内容变化导致 stale、验证与托管工作区门禁，以及源仓库/任务分支/HEAD/index 保持不变。

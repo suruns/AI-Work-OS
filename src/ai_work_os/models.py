@@ -201,7 +201,7 @@ class DeliveryReview(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
-    task_workspace_id: Mapped[str] = mapped_column(ForeignKey("task_workspaces.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    task_workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="reviewing", index=True)
     base_commit: Mapped[str] = mapped_column(String(64), nullable=False)
     expected_branch: Mapped[str] = mapped_column(String(255), nullable=False)

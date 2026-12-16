@@ -548,6 +548,8 @@ def test_chat_delivery_review_selection_and_refresh_are_read_only(dashboard):
     )
     review.get_by_role("button", name="查看 diff").click()
     review.locator("pre").filter(has_text="delivery review content").wait_for(timeout=10_000)
+    card.get_by_role("button", name="查看交付审查").click()
+    assert card.locator('[data-delivery-path="delivery.txt"]').is_checked()
 
     page.reload(wait_until="domcontentloaded")
     page.locator("#connection").filter(has_text="API 已连接").wait_for(timeout=10_000)

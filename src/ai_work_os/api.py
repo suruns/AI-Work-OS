@@ -16,7 +16,7 @@ from .db import Base, SessionLocal, engine, ensure_schema_compatibility
 from .models import AgentTurn, AgentTurnEvent, Conversation, ConversationMessage, ConversationTask, DeliveryReview, ExecutionApproval, MasterRun, MasterRunWorkflow, Project, Task, TaskEvent, Workflow, WorkflowTaskDependency, Worker, utcnow
 from .execution_approval import router as execution_approval_router, _payload as execution_approval_payload
 from .repositories import Repository, router as repositories_router
-from .workspaces import TaskWorkspace, _verify_registered_repository, _verify_worktree, router as workspaces_router
+from .workspaces import TaskWorkspace, _git_bin, _verify_registered_repository, _verify_worktree, router as workspaces_router
 from .schemas import AgentTurnEventRead, AgentTurnRead, ConversationCreate, ConversationMessageCreate, ConversationMessageRead, ConversationUpdate, ProjectCreate, ProjectUpdate, TaskCreate, TaskRead, TaskEventRead, WorkflowCreate
 
 Base.metadata.create_all(bind=engine)
@@ -1390,7 +1390,7 @@ def _delivery_git(root: Path, *args: str) -> bytes:
     }
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), *args],
+            [_git_bin(), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=10, check=False, shell=False, env=env,
         )
